@@ -394,12 +394,13 @@
     const auto = Math.max(units * 2, Math.ceil(Math.sqrt((count * 3) / Math.PI)) * units);
     let ft = lastRadiusFt || auto;
     const gfx = new PIXI.Graphics();
-    const txt = new PIXI.Text("", { fontFamily: "Signika", fontSize: Math.max(18, d.size / 3), fill: 0xffffff, stroke: 0x000000, strokeThickness: 4 });
+    const zoom = canvas.stage.scale.x || 1; // keep the outline and label readable at any zoom
+    const txt = new PIXI.Text("", { fontFamily: "Signika", fontSize: Math.round(18 / zoom), fontWeight: "bold", fill: 0xffe08a, stroke: 0x000000, strokeThickness: Math.round(5 / zoom) });
     txt.anchor.set(0.5);
     canvas.controls.addChild(gfx, txt);
     let at = canvas.mousePosition ? { ...canvas.mousePosition } : { x: d.sceneRect.center.x, y: d.sceneRect.center.y };
     const draw = () => {
-      gfx.clear().lineStyle(3, 0xd9a441, 0.9).beginFill(0xd9a441, 0.15).drawCircle(at.x, at.y, ft * pxPerFt).endFill();
+      gfx.clear().lineStyle(Math.max(3, 4 / zoom), 0xffc94a, 1).beginFill(0xffc94a, 0.22).drawCircle(at.x, at.y, ft * pxPerFt).endFill();
       txt.text = `${label} · ${ft} ft (scroll to resize)`;
       txt.position.set(at.x, at.y - ft * pxPerFt - txt.height);
     };
@@ -769,6 +770,7 @@
     // a legendary action slot (Nik's DnD5e Tweaks puts one after each turn)
     if (isLegendarySlot(c)) {
       const after = combat.combatants.get(foundry.utils.getProperty(c, "flags.niks-dnd5e-tweaks.afterCombatantId"));
+      if (after && flag(after, "lair")) return; // legendary actions follow a creature's turn, not the lair's
       const bosses = legendaryBosses(fight).filter((b) => b.left > 0 && b.t.id !== after?.tokenId);
       if (bosses.length) await whisper(`<h3>Legendary action${after ? `, after ${esc(after.name)}` : ""}</h3>${bosses.map((b) => legendaryHtml(fight, b, r)).join("")}`);
       return;
