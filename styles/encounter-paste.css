@@ -41,3 +41,8 @@
 .oep-foot .oep-gap { flex: 1; }
 .oep-prepped .oep-recent { max-height: 60vh; overflow-y: auto; }
 .oep-row button.oep-icon { width: 28px; padding: 0; text-align: center; }
+.oep-mob { width: 100%; font-size: 12px; border-collapse: collapse; margin: 4px 0; }
+.oep-mob th, .oep-mob td { padding: 1px 4px; text-align: center; border-bottom: 1px solid rgba(120, 120, 120, .25); }
+.oep-mob th:first-child, .oep-mob td:first-child { text-align: left; }
+.oep-loot { font-size: 12px; }
+.oep-loot button { height: 24px; line-height: 22px; font-size: 12px; width: auto; padding: 0 8px; }

@@ -18,6 +18,13 @@ The battle plan is in **Journal > Encounters**.
 
 Settings: prefer 2014 monsters; add player tokens to the combat.
 
+## More
+
+- **Timed events** can fire on a round or when a monster reaches a stage of its battle plan, and can **bring in** a group (placed hidden, with a Reveal button when it fires).
+- **Session prep:** in Obsidian, right-click a folder (or note) > **Copy combat plans for Foundry**. One paste sets up every fight and opens Prepped encounters.
+- **Loot:** when every monster in the fight is down (or the combat ends) you get the loot list with **Share with players**. It's also in the encounter window and the battle plan page.
+- **Mob helper:** on a mob's turn you get the DMG mob attack rule worked out against each player's AC.
+
 ## Install
 
 Manifest URL: `https://github.com/risi2112/obsidian-foundry-paste/releases/latest/download/module.json`

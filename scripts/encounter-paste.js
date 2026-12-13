@@ -56,16 +56,32 @@
 
   /* ------------------------------------------------------------------ payload */
 
-  function parsePayload(text) {
-    let p;
-    try { p = JSON.parse(String(text || "").trim()); } catch (e) { throw new Error("That isn't an encounter copied from Obsidian (not valid JSON)."); }
-    if (!p || p.format !== FORMAT) throw new Error("That isn't an encounter copied from Obsidian's Copy for Foundry button.");
+  const trig = (e) => e.trigger || "round";
+
+  function normalizePayload(p) {
     if (!(p.v >= 1)) throw new Error("This copy has no format version.");
     if (p.v > MAX_VERSION) ui.notifications.warn(`This fight was copied by a newer Encounter Sheet (format ${p.v}). Update this module to use everything in it.`);
     p.groups = (p.groups || []).filter((g) => g && g.count > 0);
-    p.events = (p.events || []).filter((e) => e && e.round > 0 && e.text);
-    if (!p.groups.length) throw new Error("This fight has no monsters.");
+    const ids = new Set(p.groups.map((g) => g.id));
+    p.events = (p.events || []).filter((e) => e && e.text && (trig(e) === "stage" ? e.stage && ids.has(e.stage.group) : e.round > 0));
+    for (const e of p.events) if (e.reveals && !ids.has(e.reveals)) e.reveals = null;
+    p.loot = (p.loot || []).filter(Boolean);
+    if (!p.groups.length) throw new Error(`"${p.name}" has no monsters.`);
     return p;
+  }
+
+  /** One fight, or { batch: [fights] } for a folder of combat plans. */
+  function parsePayload(text) {
+    let p;
+    try { p = JSON.parse(String(text || "").trim()); } catch (e) { throw new Error("That isn't an encounter copied from Obsidian (not valid JSON)."); }
+    if (p && p.format === `${FORMAT}-batch`) {
+      const batch = [];
+      for (const f of p.fights || []) { try { batch.push(normalizePayload(f)); } catch (e) { ui.notifications.warn(e.message); } }
+      if (!batch.length) throw new Error("None of the copied fights have monsters.");
+      return { batch };
+    }
+    if (!p || p.format !== FORMAT) throw new Error("That isn't an encounter copied from Obsidian's Copy for Foundry button.");
+    return normalizePayload(p);
   }
 
   const fightId = (p) => foundry.utils.randomID(4) + "-" + String(p.name || "fight").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30) + "-" + Date.parse(p.made || "") % 1e6;
@@ -191,7 +207,7 @@
     const folder = await ensureFolder(fight.payload.name, root.id);
     fight.folderId = folder.id;
     for (const g of fight.payload.groups) {
-      const st = fight.groups[g.id] || (fight.groups[g.id] = { hidden: !!g.arrives, tokenIds: [], sceneId: null });
+      const st = fight.groups[g.id] || (fight.groups[g.id] = { hidden: !!g.arrives || fight.payload.events.some((e) => e.reveals === g.id), tokenIds: [], sceneId: null });
       const { cands, uuid } = await pickActor(g);
       st.cands = cands;
       st.sourceUuid = uuid;
@@ -575,9 +591,14 @@
     }
     if (p.events.length) {
       out.push(`<h2>Timed events</h2><ul>`);
-      for (const e of [...p.events].sort((a, b) => a.round - b.round)) out.push(`<li><b>Round ${e.round}: ${esc(e.text)}</b>${e.note ? ` — ${esc(e.note)}` : ""}${e.show ? ` <i>(players see: ${esc(e.playerText || `${e.text}: N rounds`)})</i>` : ""}</li>`);
+      for (const e of p.events) {
+        const when = trig(e) === "stage" ? `When ${clean(p.groups.find((g) => g.id === e.stage.group)?.name || "?")} reaches ${e.stage.title}` : `Round ${e.round}`;
+        const brings = e.reveals && p.groups.find((g) => g.id === e.reveals);
+        out.push(`<li><b>${esc(when)}: ${esc(e.text)}</b>${brings ? ` (brings in ${esc(clean(brings.name))} ×${brings.count})` : ""}${e.note ? ` — ${esc(e.note)}` : ""}${e.show ? ` <i>(players see: ${esc(e.playerText || e.text)})</i>` : ""}</li>`);
+      }
       out.push(`</ul>`);
     }
+    if ((p.loot || []).length) out.push(`<h2>Loot</h2><ul>${p.loot.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`);
     return out.join("\n");
   }
 
@@ -638,30 +659,75 @@
     return fight.payload.groups.find((g) => (fight.groups[g.id]?.tokenIds || []).includes(tokenId)) || null;
   }
 
+  // hooks can run side by side (several monsters dropping at once), so "only once" is checked in memory too
+  const onceSeen = new Set();
+  const once = (fight, k) => {
+    const id = `${fight.id}:${k}`;
+    if (onceSeen.has(id) || (fight.ran?.fired || []).includes(k)) return false;
+    onceSeen.add(id);
+    return true;
+  };
+
+  const groupById = (fight, id) => fight.payload.groups.find((g) => g.id === id) || null;
+  /** "round 3" or "when Strahd reaches Savage" */
+  function eventWhen(fight, e) {
+    if (trig(e) === "round") return `round ${e.round}`;
+    const g = groupById(fight, e.stage.group);
+    return `when ${clean(g?.name || "?")} reaches ${e.stage.title}`;
+  }
+
+  function revealButton(fight, g) {
+    const placed = groupTokens(fight, g).length;
+    return placed
+      ? `<p>${placed} ${esc(clean(g.name))} placed, hidden.</p><button type="button" data-oep="reveal" data-fight="${fight.id}" data-group="${g.id}"><i class="fa-solid fa-eye"></i> Reveal ${esc(clean(g.name))}</button>`
+      : `<p>${esc(clean(g.name))} aren't on the map yet.</p><button type="button" data-oep="open" data-fight="${fight.id}"><i class="fa-solid fa-dragon"></i> Open encounter</button>`;
+  }
+
+  /** A timed event happens: whisper you (with a Reveal button if it brings monsters in), and tell the players if it's shown. */
+  async function fireEvent(fight, e, r) {
+    if (!once(fight, `ev:${e.id}`)) return;
+    fight.ran.fired.push(`ev:${e.id}`);
+    const head = trig(e) === "stage" ? `${esc(clean(groupById(fight, e.stage.group)?.name || ""))} → ${esc(e.stage.title)}: ${esc(e.text)}` : `⏱ Round ${e.round}${e.round < r ? ` (now ${r})` : ""}: ${esc(e.text)}`;
+    const g = e.reveals && groupById(fight, e.reveals);
+    await whisper(`<h3>${head}</h3>${e.note ? `<p>${esc(e.note)}</p>` : ""}${g ? revealButton(fight, g) : ""}`);
+    if (e.show) await announce(`<p><b>${esc(e.playerText || e.text)}</b>${e.playerText ? " (now)" : "!"}</p>`);
+  }
+
+  async function fireStageEvents(fight, groupId, idx, r) {
+    for (const e of fight.payload.events) {
+      if (trig(e) !== "stage" || e.stage.group !== groupId || e.stage.index > idx || fight.ran.fired.includes(`ev:${e.id}`)) continue;
+      await fireEvent(fight, e, r);
+    }
+  }
+
   async function onRound(fight, combat) {
     const r = combat.round;
     if (!(r >= 1)) return;
     fight.ran ||= { stages: {}, whispered: {}, fired: [] };
     // at the start: who's waiting, hidden, and when they come in
-    const waiting = fight.payload.groups.filter((g) => g.arrives && g.arrives > r);
-    if (waiting.length && !fight.ran.fired.includes("waiting")) {
+    const waiting = [];
+    for (const g of fight.payload.groups) {
+      if (g.arrives && g.arrives > r) waiting.push([g, `round ${g.arrives}`]);
+      const ev = fight.payload.events.find((e) => e.reveals === g.id && !fight.ran.fired.includes(`ev:${e.id}`));
+      if (ev && !(g.arrives && g.arrives > r)) waiting.push([g, eventWhen(fight, ev)]);
+    }
+    if (waiting.length && once(fight, "waiting")) {
       fight.ran.fired.push("waiting");
-      await whisper(`<h3>Waiting in hiding</h3><ul class="oep-list">${waiting.map((g) => `<li><b>${esc(clean(g.name))} ×${g.count}</b>: round ${g.arrives}${groupTokens(fight, g).length ? ", placed hidden" : ", <i>not on the map yet</i>"}</li>`).join("")}</ul><p class="oep-dim">You'll get a Reveal button on their round.</p>`);
+      await whisper(`<h3>Waiting in hiding</h3><ul class="oep-list">${waiting.map(([g, when]) => `<li><b>${esc(clean(g.name))} ×${g.count}</b>: ${esc(when)}${groupTokens(fight, g).length ? ", placed hidden" : ", <i>not on the map yet</i>"}</li>`).join("")}</ul><p class="oep-dim">You'll get a Reveal button when they come in.</p>`);
     }
     // monsters arriving this round (or earlier, if this combat was linked late)
     for (const g of fight.payload.groups) {
-      if (!g.arrives || g.arrives > r || fight.ran.fired.includes(`arr:${g.id}`)) continue;
+      if (!g.arrives || g.arrives > r || !once(fight, `arr:${g.id}`)) continue;
       fight.ran.fired.push(`arr:${g.id}`);
       const placed = groupTokens(fight, g).length;
       await whisper(`<h3>Round ${g.arrives}${g.arrives < r ? ` (now ${r})` : ""}: ${esc(clean(g.name))} ×${g.count} arrive</h3>${placed ? `<p>${placed} placed, hidden.</p><button type="button" data-oep="reveal" data-fight="${fight.id}" data-group="${g.id}"><i class="fa-solid fa-eye"></i> Reveal</button>` : `<p>Not on the map yet.</p>`}<button type="button" data-oep="open" data-fight="${fight.id}"><i class="fa-solid fa-dragon"></i> Open encounter</button>`);
     }
-    // timed events
+    // timed events on a round (stage events fire when the stage changes)
     for (const e of fight.payload.events) {
+      if (trig(e) !== "round") continue;
       const left = e.round - r;
-      if (left === 0 && !fight.ran.fired.includes(`ev:${e.id}`)) {
-        fight.ran.fired.push(`ev:${e.id}`);
-        await whisper(`<h3>⏱ Round ${r}: ${esc(e.text)}</h3>${e.note ? `<p>${esc(e.note)}</p>` : ""}`);
-        if (e.show) await announce(`<p><b>${esc(e.playerText || e.text)}</b>${e.playerText ? " (now)" : "!"}</p>`);
+      if (left <= 0 && !fight.ran.fired.includes(`ev:${e.id}`)) {
+        await fireEvent(fight, e, r);
       } else if (left > 0 && e.show) {
         await announce(`<p>${e.playerText ? `${esc(e.playerText)} (${plural(left, "round")})` : `${esc(e.text)}: ${plural(left, "round")}`}</p>`);
       }
@@ -727,6 +793,12 @@
       const down = g.regen.needsHp && hp.value <= 0;
       await whisper(`<h3>${esc(c.name)}: regeneration</h3><p>${hp.value}/${hp.max} HP. ${down ? "At 0 HP, so it doesn't regenerate." : `Regains ${g.regen.hp} HP unless it was blocked${g.regen.blockedBy.length ? ` (${esc(g.regen.blockedBy.join(", "))} damage since its last turn)` : ""}.`}</p>${down ? "" : `<button type="button" data-oep="regen" data-scene="${c.sceneId}" data-token="${c.tokenId}" data-hp="${g.regen.hp}"><i class="fa-solid fa-heart-pulse"></i> Regenerate +${g.regen.hp}</button><button type="button" data-oep="blocked"><i class="fa-solid fa-ban"></i> Blocked</button>`}`);
     }
+    // mob attacks (DMG mob rule), once per group per round
+    if (g.mob && (g.attacks || []).length && !fight.ran.whispered[`mob:${g.id}:${r}`]) {
+      fight.ran.whispered[`mob:${g.id}:${r}`] = true;
+      await whisper(mobHtml(fight, combat, g));
+      await saveFight(fight);
+    }
     // the battle plan, once per group per round
     if (g.plan && actor) {
       const wk = `${g.id}:${r}`;
@@ -735,12 +807,56 @@
       const pct = hpPct(actor);
       const st = (fight.ran.stages[c.tokenId] ||= { idx: 0, since: 1 });
       const idx = Math.max(st.idx, phaseIndex(g.plan, pct, r));
-      if (st.idx !== idx) { st.idx = idx; st.since = r; }
+      if (st.idx !== idx) { st.idx = idx; st.since = r; await fireStageEvents(fight, g.id, idx, r); }
       const ph = g.plan.phases[idx];
       const turnN = r - st.since + 1;
       await whisper(`<h3>Round ${r}: ${esc(g.count > 1 ? `${clean(g.name)} (group)` : c.name)} · ${esc(ph.title)}</h3><p class="oep-dim">${pct}% HP${g.plan.phases.length > 1 ? ` · stage ${idx + 1} of ${g.plan.phases.length}` : ""}</p>${phaseHtml(ph, turnN)}`);
       await saveFight(fight);
     }
+  }
+
+  /** DMG mob rule: attackers needed per hit from the d20 roll needed. */
+  function mobPer(toHit, ac) {
+    const need = ac - toHit;
+    return need <= 5 ? 1 : need <= 12 ? 2 : need <= 14 ? 3 : need <= 16 ? 4 : need <= 18 ? 5 : need <= 19 ? 10 : 20;
+  }
+
+  function mobHtml(fight, combat, g) {
+    const alive = groupTokens(fight, g).filter((t) => !t.hidden && (t.actor?.system.attributes.hp.value ?? 1) > 0).length;
+    const a = [...g.attacks].sort((x, y) => (y.avg || 0) - (x.avg || 0))[0];
+    const pcs = combat.combatants.filter((c) => c.actor?.type === "character" && c.actor.hasPlayerOwner && !c.defeated);
+    const rows = pcs.map((c) => {
+      const ac = c.actor.system.attributes.ac.value;
+      const per = mobPer(a.toHit, ac);
+      const hits = Math.floor(alive / per);
+      return `<tr><td>${esc(c.name)}</td><td>${ac}</td><td>${per}</td><td><b>${hits}</b></td><td>${a.avg != null ? Math.floor(hits * a.avg) : "?"}</td></tr>`;
+    }).join("");
+    return `<h3>${esc(clean(g.name))} mob: ${alive} up</h3><p>${esc(a.name)} ${a.toHit >= 0 ? "+" : ""}${a.toHit}, ${esc(a.dmg)}${a.avg != null ? ` (${a.avg} avg)` : ""}</p>${rows ? `<table class="oep-mob"><tr><th>Target</th><th>AC</th><th>Per hit</th><th>Hits</th><th>Dmg</th></tr>${rows}</table><p class="oep-dim">"Per hit" = attackers needed for one hit. Hits and damage assume all ${alive} attack that target; with fewer, divide by "per hit".</p>` : `<p class="oep-dim">No player characters in the combat to check against.</p>`}`;
+  }
+
+  /* ---------- loot when the fight's over */
+
+  /** Every monster that's in the fight (on the map, not hidden) is at 0 HP or marked defeated. */
+  function allDown(fight) {
+    const combat = fight.combatId && game.combats.get(fight.combatId);
+    const toks = fight.payload.groups.flatMap((g) => groupTokens(fight, g)).filter((t) => !t.hidden);
+    if (!toks.length) return false;
+    return toks.every((t) => (t.actor?.system.attributes.hp.value ?? 1) <= 0 || combat?.combatants.find((c) => c.tokenId === t.id)?.defeated);
+  }
+
+  const lootHtml = (fight) => `<ul class="oep-list">${fight.payload.loot.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;
+
+  async function maybeLoot(fight, why) {
+    if (!(fight.payload.loot || []).length) return;
+    fight.ran ||= { stages: {}, whispered: {}, fired: [] };
+    if (!once(fight, "loot")) return;
+    fight.ran.fired.push("loot");
+    await saveFight(fight);
+    await whisper(`<h3>Loot: ${esc(fight.payload.name)}</h3><p class="oep-dim">${esc(why)}</p>${lootHtml(fight)}<button type="button" data-oep="share-loot" data-fight="${fight.id}"><i class="fa-solid fa-sack"></i> Share with players</button>`);
+  }
+
+  async function shareLoot(fight) {
+    await announce(`<p><b>Loot</b></p>${lootHtml(fight)}`);
   }
 
   /** Stage changes as HP drops: whisper when a planned monster crosses into a new stage. */
@@ -758,6 +874,7 @@
     st.since = r;
     const ph = g.plan.phases[idx];
     await whisper(`<h3>${esc(tokenDoc.name)}: ${esc(from.title)} → ${esc(ph.title)}</h3><p class="oep-dim">${pct}% HP${ph.trigger ? ` · ${esc(ph.trigger)}` : ""}</p>${phaseHtml(ph, 1)}`);
+    await fireStageEvents(fight, g.id, idx, r);
     await saveFight(fight);
   }
 
@@ -804,6 +921,18 @@
       const combat = game.combats.find((c) => c.started && flag(c, "fightId") && c.combatants.some((x) => x.tokenId === tok.id));
       const fight = combat && getFight(flag(combat, "fightId"));
       if (fight) await onHp(fight, combat, tok);
+      const f2 = combat && getFight(flag(combat, "fightId"));
+      if (f2 && allDown(f2)) await maybeLoot(f2, "Every monster is down.");
+    })]);
+    hookIds.push(["updateCombatant", Hooks.on("updateCombatant", async (cb, changed) => {
+      if (!isRunner() || !("defeated" in changed)) return;
+      const fight = getFight(flag(cb.parent, "fightId"));
+      if (fight && allDown(fight)) await maybeLoot(fight, "Every monster is down.");
+    })]);
+    hookIds.push(["deleteCombat", Hooks.on("deleteCombat", async (combat) => {
+      if (!isRunner()) return;
+      const fight = getFight(flag(combat, "fightId"));
+      if (fight) await maybeLoot(fight, "The combat ended.");
     })]);
     hookIds.push(["renderChatMessageHTML", Hooks.on("renderChatMessageHTML", (msg, html) => {
       if (!game.user.isGM) return;
@@ -832,6 +961,12 @@
       await a.update({ "system.attributes.hp.value": to });
       b.closest(".oep-card").querySelectorAll("button").forEach((x) => (x.disabled = true));
       ui.notifications.info(`${tok.name} regenerates to ${to}/${hp.max} HP.`);
+      return;
+    }
+    if (act === "share-loot") {
+      const fight = getFight(b.dataset.fight);
+      if (fight) await shareLoot(fight);
+      b.disabled = true;
       return;
     }
     if (act === "blocked") {
@@ -905,16 +1040,22 @@
           ${warn.map((w) => `<div class="oep-warn">${w}</div>`).join("")}
         </li>`;
       }).join("");
-      const evs = [...p.events].sort((a, b) => a.round - b.round).map((e) => {
-        const left = round ? e.round - round : null;
-        const when = left == null ? `round ${e.round}` : left > 0 ? `in ${plural(left, "round")}` : left === 0 ? "this round" : "done";
-        return `<li class="oep-event ${left != null && left < 0 ? "is-done" : ""}" data-event="${e.id}"><span class="oep-when">${when}</span><span class="oep-name">${esc(e.text)}</span><label title="Players see a countdown in chat"><input type="checkbox" data-act="show" ${e.show ? "checked" : ""}> Show players</label></li>`;
+      const fired = new Set(fight.ran?.fired || []);
+      const evs = [...p.events].sort((a, b) => (trig(a) === "round" ? a.round : 99) - (trig(b) === "round" ? b.round : 99)).map((e) => {
+        const done = fired.has(`ev:${e.id}`);
+        let when;
+        if (done) when = "done";
+        else if (trig(e) === "stage") when = eventWhen(fight, e);
+        else { const left = round ? e.round - round : null; when = left == null ? `round ${e.round}` : left > 0 ? `in ${plural(left, "round")}` : "this round"; }
+        const brings = e.reveals && groupById(fight, e.reveals);
+        return `<li class="oep-event ${done ? "is-done" : ""}" data-event="${e.id}"><span class="oep-when">${esc(when)}</span><span class="oep-name">${esc(e.text)}${brings ? ` <span class="oep-dim">(brings in ${esc(clean(brings.name))})</span>` : ""}</span><label title="Players see a countdown in chat"><input type="checkbox" data-act="show" ${e.show ? "checked" : ""}> Show players</label></li>`;
       }).join("");
       return `<div class="oep-body">
         <p class="oep-dim">${esc(p.table || "")}${p.table ? " · " : ""}${plural(p.groups.reduce((s, g) => s + g.count, 0), "monster")}${round ? ` · round ${round}` : ""}. Minimize this while you set up the map. Click Place, then click the map.</p>
         <ul class="oep-groups">${rows}</ul>
         ${memo ? `<button type="button" data-act="memo" class="oep-wide"><i class="fa-solid fa-clock-rotate-left"></i> Place everything like last time</button>` : ""}
         ${evs ? `<h4>Timed events</h4><ul class="oep-events">${evs}</ul>` : ""}
+        ${(p.loot || []).length ? `<h4>Loot</h4><div class="oep-loot">${lootHtml(fight)}<button type="button" data-act="share-loot"><i class="fa-solid fa-sack"></i> Share with players</button></div>` : ""}
         <div class="oep-foot">
           <button type="button" data-act="cleanup" class="oep-danger" data-tooltip="Delete this fight's tokens, combat, actor copies and battle plan page"><i class="fa-solid fa-broom"></i> Clean up</button>
           <span class="oep-gap"></span>
@@ -989,6 +1130,8 @@
           if (f) { f.expanded = true; ui.actors.render(); }
         } else if (act === "journal") {
           (await writeJournal(fight)).sheet.render(true);
+        } else if (act === "share-loot") {
+          await shareLoot(fight);
         } else if (act === "cleanup") {
           await cleanupFight(fight.id);
         } else if (act === "combat") {
@@ -1107,6 +1250,19 @@
     if (reopened || !text) return;
     let payload;
     try { payload = parsePayload(text); } catch (e) { ui.notifications.error(e.message); return; }
+    if (payload.batch) {
+      ui.notifications.info(`Setting up ${plural(payload.batch.length, "fight")}: finding monsters and making copies…`);
+      const missing = [];
+      for (const p of payload.batch) {
+        const fight = { id: fightId(p), payload: p, groups: {}, created: Date.now() };
+        await prepareFight(fight);
+        await writeJournal(fight);
+        for (const g of p.groups) if (!fight.groups[g.id].actorId) missing.push(`${clean(g.name)} (${p.name})`);
+      }
+      if (missing.length) ui.notifications.warn(`Couldn't find: ${missing.join(", ")}. Open the fight and drag an actor onto its row.`);
+      ui.notifications.info(`${plural(payload.batch.length, "fight")} ready.`);
+      return preppedDialog();
+    }
     ui.notifications.info(`Setting up "${payload.name}": finding monsters and making copies…`);
     const fight = { id: fightId(payload), payload, groups: {}, created: Date.now() };
     await prepareFight(fight);
@@ -1172,7 +1328,7 @@
     for (const app of [ui.combat, ...foundry.applications.instances.values()].filter((a) => a instanceof foundry.applications.sidebar.tabs.CombatTracker)) if (app.rendered) labelSlots(app, app.element);
     const mod = game.modules.get(MOD);
     if (mod) mod.api = { open: EncounterWindow.open, paste: pasteDialog, parsePayload, candidatesFor, phaseIndex, getFight };
-    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
+    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
   }
 
   if (globalThis.game?.ready) setup();
