@@ -1,10 +1,12 @@
 name: Release
 
-# Push a tag like v1.2.0 (matching "version" in module.json) to publish a release
+# Bump "version" in module.json and push to main: this publishes release v<version>
 # with module.json and module.zip, which Foundry's manifest and download URLs point to.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [module.json]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,16 +16,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check the tag matches module.json
-        run: |
-          v=$(jq -r .version module.json)
-          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} doesn't match module.json version $v"; exit 1; }
+      - name: Read version
+        id: v
+        run: echo "tag=v$(jq -r .version module.json)" >> "$GITHUB_OUTPUT"
       - name: Build module.zip
         run: zip -r module.zip module.json README.md LICENSE scripts styles
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            module.json
-            module.zip
-          generate_release_notes: true
+      - name: Publish release (skipped if this version is already released)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG already released"; exit 0; fi
+          gh release create "$TAG" module.json module.zip --target "$GITHUB_SHA" --title "$TAG" --generate-notes

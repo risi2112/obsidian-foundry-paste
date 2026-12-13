@@ -21,3 +21,7 @@ Settings: prefer 2014 monsters; add player tokens to the combat.
 ## Install
 
 Manifest URL: `https://github.com/risi2112/obsidian-foundry-paste/releases/latest/download/module.json`
+
+## Releasing
+
+Bump `version` (and the `download` URL) in module.json and push to main. The Release workflow publishes `v<version>` with module.json and module.zip.
