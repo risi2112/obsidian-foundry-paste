@@ -328,13 +328,47 @@
     return [{ i: o.i - 1, j: o.j }, { i: o.i + 1, j: o.j }, { i: o.i, j: o.j - 1 }, { i: o.i, j: o.j + 1 }];
   }
   const cellKey = (o) => `${o.i},${o.j}`;
-  const blocked = (a, b) => {
-    try { return CONFIG.Canvas.polygonBackends.move.testCollision(a, b, { type: "move", mode: "any" }); } catch (e) { return false; }
-  };
+  /** Wall segments that bound a scatter: anything that blocks movement, plus every door whether it's open or not. */
+  function scatterWalls() {
+    return canvas.scene.walls.contents.filter((w) => w.move > 0 || w.door > 0).map((w) => w.c);
+  }
+  function segsCross(a, b, _unused, c) {
+    const o = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+    const p1 = { x: c[0], y: c[1] }, p2 = { x: c[2], y: c[3] };
+    return o(a, b, p1) !== o(a, b, p2) && o(p1, p2, a) !== o(p1, p2, b);
+  }
+  /** Is the step between two cell centers blocked by a wall or a door (open or closed)? */
+  function blockedBy(walls, a, b) {
+    for (const c of walls) if (segsCross(a, b, null, c) ) return true;
+    return false;
+  }
+  /** Does a token box overlap any wall line? */
+  function boxHitsWall(walls, x, y, w, h) {
+    const pts = [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }];
+    for (const c of walls) {
+      const inside = (px, py) => px > x && px < x + w && py > y && py < y + h;
+      if (inside(c[0], c[1]) || inside(c[2], c[3])) return true;
+      for (let k = 0; k < 4; k++) if (segsCross(pts[k], pts[(k + 1) % 4], null, c)) return true;
+    }
+    return false;
+  }
+  /** Regions named "No spawn" mark painted furniture (barrels, tables) that scattering should skip. */
+  function noSpawnRegions() {
+    return (canvas.regions?.placeables || []).filter((r) => /no[\s_-]*spawn/i.test(r.document.name || ""));
+  }
+  function inNoSpawn(regions, pt) {
+    for (const r of regions) {
+      try { if (r.document.testPoint({ x: pt.x, y: pt.y, elevation: r.document.elevation?.bottom ?? 0 })) return true; } catch (e) {
+        try { if (r.testPoint?.({ x: pt.x, y: pt.y, elevation: 0 })) return true; } catch (e2) { /* skip */ }
+      }
+    }
+    return false;
+  }
 
   /** Cells reachable from a point without crossing move-blocking walls; optionally only within a radius (px). */
   function reachableCells(pt, radiusPx = Infinity, cap = 5000) {
     const rect = canvas.dimensions.sceneRect;
+    const walls = scatterWalls();
     const start = cellAt(pt);
     const seen = new Map([[cellKey(start), start]]);
     const queue = [start];
@@ -348,7 +382,7 @@
         const nc = cellCenter(n);
         if (!rect.contains(nc.x, nc.y)) continue;
         if (Math.hypot(nc.x - pt.x, nc.y - pt.y) > radiusPx) continue;
-        if (blocked(c, nc)) continue;
+        if (blockedBy(walls, c, nc)) continue;
         if (seen.size >= cap) { capped = true; continue; }
         seen.set(k, n);
         queue.push(n);
@@ -359,6 +393,8 @@
 
   /** Random, non-overlapping top-left spots for n tokens (w×h cells each) among the given cells. */
   function scatterSpots(cells, n, wUnits = 1, hUnits = 1) {
+    const walls = scatterWalls();
+    const noSpawn = noSpawnRegions();
     const inRegion = new Set(cells.map(cellKey));
     const { w: cw, h: ch } = cellSize();
     const taken = canvas.tokens.placeables.map((t) => t.bounds);
@@ -377,6 +413,15 @@
       const tl = cellTopLeft(o);
       const box = new PIXI.Rectangle(tl.x + 2, tl.y + 2, wUnits * cw - 4, hUnits * ch - 4);
       if (taken.some((b) => b.intersects(box))) continue;
+      // keep the whole token off wall lines (a little inset so walls on grid lines don't count)
+      const ix = cw * 0.12, iy = ch * 0.12;
+      if (boxHitsWall(walls, tl.x + ix, tl.y + iy, wUnits * cw - 2 * ix, hUnits * ch - 2 * iy)) continue;
+      // and out of "No spawn" regions: its center and corners (pulled in a quarter) must all be clear
+      if (noSpawn.length) {
+        const W = wUnits * cw, H = hUnits * ch, qx = W * 0.25, qy = H * 0.25;
+        const probe = [{ x: tl.x + W / 2, y: tl.y + H / 2 }, { x: tl.x + qx, y: tl.y + qy }, { x: tl.x + W - qx, y: tl.y + qy }, { x: tl.x + qx, y: tl.y + H - qy }, { x: tl.x + W - qx, y: tl.y + H - qy }];
+        if (probe.some((p) => inNoSpawn(noSpawn, p))) continue;
+      }
       out.push({ x: tl.x, y: tl.y });
       taken.push(new PIXI.Rectangle(tl.x, tl.y, wUnits * cw, hUnits * ch));
     }
@@ -1330,7 +1375,7 @@
     for (const app of [ui.combat, ...foundry.applications.instances.values()].filter((a) => a instanceof foundry.applications.sidebar.tabs.CombatTracker)) if (app.rendered) labelSlots(app, app.element);
     const mod = game.modules.get(MOD);
     if (mod) mod.api = { open: EncounterWindow.open, paste: pasteDialog, parsePayload, candidatesFor, phaseIndex, getFight };
-    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
+    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
   }
 
   if (globalThis.game?.ready) setup();
