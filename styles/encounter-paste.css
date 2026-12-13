@@ -40,3 +40,4 @@
 .oep-trash:hover, .oep-danger:hover { color: #e06b5a; }
 .oep-foot .oep-gap { flex: 1; }
 .oep-prepped .oep-recent { max-height: 60vh; overflow-y: auto; }
+.oep-row button.oep-icon { width: 28px; padding: 0; text-align: center; }

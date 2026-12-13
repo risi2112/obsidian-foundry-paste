@@ -5,7 +5,7 @@ Sets up fights planned in the Encounter Sheet plugin for Obsidian.
 1. In Obsidian, click **Copy for Foundry** on a combat plan or a random-encounter row.
 2. In Foundry's combat tracker, click **Paste encounter** and paste.
 3. The module finds each monster (world actors first, then your DDB Importer monsters, preferring the 2014 version whose HP matches the statblock) and makes copies in **Actors > Encounters > <fight name>** with your HP/AC overrides and swapped spells.
-4. In the Encounter window (minimize it while you set up the map): click **Place**, then click the map. Toggle **Hidden/Visible** per group. **Place everything like last time** reuses positions from this scene.
+4. In the Encounter window (minimize it while you set up the map): click **Place**, then click the map. Or scatter a mob: the circle button drops them at random inside a circle that follows your mouse (scroll to resize); the door button spreads them at random through the room you click, up to its walls and closed doors. Toggle **Hidden/Visible** per group. **Place everything like last time** reuses positions from this scene.
 5. **Start combat** adds the placed monsters (and player tokens on the scene), a **Lair** entry on 20 if a monster has lair actions, and rolls monster initiative. Begin it from the tracker.
 
 During the fight, GMs get whispers for: each planned monster's turn (stage, turn, legendary/lair picks, tactics), stage changes as HP drops (stages only move forward), regeneration with **Regenerate** / **Blocked** buttons, monsters arriving on their round (with **Reveal**), and timed events. Events marked **Show players** post a countdown line to chat.

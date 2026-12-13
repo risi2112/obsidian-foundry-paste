@@ -287,6 +287,169 @@
     return out;
   }
 
+  /* ---------- scattering: random spots in a circle, or through a room (stops at walls and closed doors) */
+
+  const gridless = () => canvas.grid.type === CONST.GRID_TYPES.GRIDLESS;
+  const cellSize = () => ({ w: canvas.grid.sizeX || canvas.grid.size, h: canvas.grid.sizeY || canvas.grid.size });
+  /** Cell offset {i, j} for a point (gridless maps use a square lattice of grid-size cells). */
+  function cellAt(pt) {
+    if (!gridless()) return canvas.grid.getOffset(pt);
+    const { w, h } = cellSize();
+    return { i: Math.floor(pt.y / h), j: Math.floor(pt.x / w) };
+  }
+  function cellCenter(o) {
+    if (!gridless()) return canvas.grid.getCenterPoint(o);
+    const { w, h } = cellSize();
+    return { x: o.j * w + w / 2, y: o.i * h + h / 2 };
+  }
+  function cellTopLeft(o) {
+    if (!gridless()) return canvas.grid.getTopLeftPoint(o);
+    const { w, h } = cellSize();
+    return { x: o.j * w, y: o.i * h };
+  }
+  function cellNeighbors(o) {
+    if (!gridless() && canvas.grid.type !== CONST.GRID_TYPES.SQUARE) return canvas.grid.getAdjacentOffsets(o);
+    return [{ i: o.i - 1, j: o.j }, { i: o.i + 1, j: o.j }, { i: o.i, j: o.j - 1 }, { i: o.i, j: o.j + 1 }];
+  }
+  const cellKey = (o) => `${o.i},${o.j}`;
+  const blocked = (a, b) => {
+    try { return CONFIG.Canvas.polygonBackends.move.testCollision(a, b, { type: "move", mode: "any" }); } catch (e) { return false; }
+  };
+
+  /** Cells reachable from a point without crossing move-blocking walls; optionally only within a radius (px). */
+  function reachableCells(pt, radiusPx = Infinity, cap = 5000) {
+    const rect = canvas.dimensions.sceneRect;
+    const start = cellAt(pt);
+    const seen = new Map([[cellKey(start), start]]);
+    const queue = [start];
+    let capped = false;
+    while (queue.length) {
+      const o = queue.shift();
+      const c = cellCenter(o);
+      for (const n of cellNeighbors(o)) {
+        const k = cellKey(n);
+        if (seen.has(k)) continue;
+        const nc = cellCenter(n);
+        if (!rect.contains(nc.x, nc.y)) continue;
+        if (Math.hypot(nc.x - pt.x, nc.y - pt.y) > radiusPx) continue;
+        if (blocked(c, nc)) continue;
+        if (seen.size >= cap) { capped = true; continue; }
+        seen.set(k, n);
+        queue.push(n);
+      }
+    }
+    return { cells: [...seen.values()], capped };
+  }
+
+  /** Random, non-overlapping top-left spots for n tokens (w×h cells each) among the given cells. */
+  function scatterSpots(cells, n, wUnits = 1, hUnits = 1) {
+    const inRegion = new Set(cells.map(cellKey));
+    const { w: cw, h: ch } = cellSize();
+    const taken = canvas.tokens.placeables.map((t) => t.bounds);
+    const out = [];
+    const pool = [...cells];
+    for (let i = pool.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [pool[i], pool[k]] = [pool[k], pool[i]]; }
+    const square = gridless() || canvas.grid.type === CONST.GRID_TYPES.SQUARE;
+    for (const o of pool) {
+      if (out.length >= n) break;
+      // bigger creatures need every cell they cover inside the area
+      if (square && (wUnits > 1 || hUnits > 1)) {
+        let fits = true;
+        for (let di = 0; di < Math.ceil(hUnits) && fits; di++) for (let dj = 0; dj < Math.ceil(wUnits) && fits; dj++) if (!inRegion.has(cellKey({ i: o.i + di, j: o.j + dj }))) fits = false;
+        if (!fits) continue;
+      }
+      const tl = cellTopLeft(o);
+      const box = new PIXI.Rectangle(tl.x + 2, tl.y + 2, wUnits * cw - 4, hUnits * ch - 4);
+      if (taken.some((b) => b.intersects(box))) continue;
+      out.push({ x: tl.x, y: tl.y });
+      taken.push(new PIXI.Rectangle(tl.x, tl.y, wUnits * cw, hUnits * ch));
+    }
+    return out;
+  }
+
+  let lastRadiusFt = null;
+
+  /** A circle that follows the mouse (scroll wheel resizes it). Resolves with {pt, radiusPx} on click, or null on Esc. */
+  function pickArea(label, count) {
+    cancelPlacing();
+    const d = canvas.dimensions;
+    const pxPerFt = d.size / d.distance;
+    const units = d.distance;
+    const auto = Math.max(units * 2, Math.ceil(Math.sqrt((count * 3) / Math.PI)) * units);
+    let ft = lastRadiusFt || auto;
+    const gfx = new PIXI.Graphics();
+    const txt = new PIXI.Text("", { fontFamily: "Signika", fontSize: Math.max(18, d.size / 3), fill: 0xffffff, stroke: 0x000000, strokeThickness: 4 });
+    txt.anchor.set(0.5);
+    canvas.controls.addChild(gfx, txt);
+    let at = canvas.mousePosition ? { ...canvas.mousePosition } : { x: d.sceneRect.center.x, y: d.sceneRect.center.y };
+    const draw = () => {
+      gfx.clear().lineStyle(3, 0xd9a441, 0.9).beginFill(0xd9a441, 0.15).drawCircle(at.x, at.y, ft * pxPerFt).endFill();
+      txt.text = `${label} · ${ft} ft (scroll to resize)`;
+      txt.position.set(at.x, at.y - ft * pxPerFt - txt.height);
+    };
+    draw();
+    return new Promise((resolve) => {
+      const view = canvas.app.view;
+      const done = (res) => {
+        view.removeEventListener("pointermove", onMove, true);
+        view.removeEventListener("pointerdown", onDown, true);
+        window.removeEventListener("wheel", onWheel, { capture: true });
+        window.removeEventListener("keydown", onKey, true);
+        view.style.cursor = "";
+        gfx.destroy(); txt.destroy();
+        placing = null;
+        resolve(res);
+      };
+      const onMove = (ev) => { at = canvas.canvasCoordinatesFromClient({ x: ev.clientX, y: ev.clientY }); draw(); };
+      const onDown = (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault(); ev.stopPropagation();
+        at = canvas.canvasCoordinatesFromClient({ x: ev.clientX, y: ev.clientY });
+        lastRadiusFt = ft;
+        done({ pt: at, radiusPx: ft * pxPerFt });
+      };
+      const onWheel = (ev) => {
+        if (ev.target !== view) return;
+        ev.preventDefault(); ev.stopImmediatePropagation();
+        ft = Math.max(units, Math.min(units * 60, ft + (ev.deltaY < 0 ? units : -units)));
+        draw();
+      };
+      const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); ui.notifications.info("Placing cancelled."); done(null); } };
+      placing = { view, onDown, onKey, done: () => done(null) };
+      view.addEventListener("pointermove", onMove, true);
+      view.addEventListener("pointerdown", onDown, true);
+      window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+      window.addEventListener("keydown", onKey, true);
+      view.style.cursor = "crosshair";
+    });
+  }
+
+  /** Scatter a group: "area" (circle) or "room" (everything reachable from the click, inside walls). */
+  async function scatterGroup(fight, g, mode) {
+    const st = fight.groups[g.id];
+    const actor = st.actorId && game.actors.get(st.actorId);
+    if (!actor) { ui.notifications.warn(`${g.name}: pick an actor first.`); return false; }
+    if (!canvas.scene) { ui.notifications.warn("Open a scene first."); return false; }
+    const left = g.count - (st.sceneId === canvas.scene.id ? st.tokenIds.filter((id) => canvas.scene.tokens.get(id)).length : 0);
+    if (left <= 0) { ui.notifications.info(`${g.name}: all ${g.count} are already on the map.`); return false; }
+    const label = `${clean(g.name)} ×${left}`;
+    let pt, radiusPx = Infinity;
+    if (mode === "area") {
+      const res = await pickArea(label, left);
+      if (!res) return false;
+      ({ pt, radiusPx } = res);
+    } else {
+      pt = await clickOnMap(`${label}: scatter through the room`);
+      if (!pt) return false;
+    }
+    const { cells, capped } = reachableCells(pt, radiusPx);
+    const proto = actor.prototypeToken;
+    const spots = scatterSpots(cells, left, proto.width || 1, proto.height || 1);
+    if (!spots.length) { ui.notifications.warn(`${g.name}: no free space there.`); return false; }
+    if (mode === "room" && capped) ui.notifications.info("No walls close around there, so they're scattered across the open area near your click.");
+    return placeGroup(fight, g, spots);
+  }
+
   async function placeGroup(fight, g, positions = null) {
     const st = fight.groups[g.id];
     const actor = st.actorId && game.actors.get(st.actorId);
@@ -317,7 +480,7 @@
     memo[fk] = memo[fk] || {};
     memo[fk][key(g.name)] = st.tokenIds.map((id) => canvas.scene.tokens.get(id)).filter(Boolean).map((t) => ({ x: t.x, y: t.y }));
     await setFlag(canvas.scene, "positions", memo);
-    if (spots.length < left) ui.notifications.warn(`${g.name}: only found room for ${spots.length} of ${left}.`);
+    if (spots.length < left) ui.notifications.warn(`${g.name}: only found room for ${spots.length} of ${left}. Place the rest again.`);
     await saveFight(fight);
     return true;
   }
@@ -723,7 +886,9 @@
         if ((st.spellsMissing || []).length) warn.push(`Spells not found: ${esc(st.spellsMissing.join(", "))}`);
         const placeBtn = !actor ? "" : onHere >= g.count
           ? `<button type="button" data-act="clear" title="Remove these tokens from the map"><i class="fa-solid fa-xmark"></i></button>`
-          : `<button type="button" data-act="place" class="oep-place"><i class="fa-solid fa-location-crosshairs"></i> Place${onHere ? ` ${g.count - onHere} more` : ""}</button>`;
+          : `<button type="button" data-act="place" class="oep-place" data-tooltip="Click the map: they go in a tight group there"><i class="fa-solid fa-location-crosshairs"></i> Place${onHere ? ` ${g.count - onHere} more` : ""}</button>`
+            + `<button type="button" data-act="scatter-area" class="oep-place oep-icon" data-tooltip="Scatter in an area: a circle follows your mouse (scroll to resize), click to drop them at random inside it"><i class="fa-solid fa-circle-dot"></i></button>`
+            + `<button type="button" data-act="scatter-room" class="oep-place oep-icon" data-tooltip="Scatter through a room: click inside a room and they spread at random up to its walls and closed doors"><i class="fa-solid fa-door-closed"></i></button>`;
         return `<li class="oep-group ${actor ? "" : "is-missing"}" data-group="${g.id}">
           <div class="oep-row">
             <span class="oep-name">${esc(clean(g.name))} <b>×${g.count}</b></span>
@@ -791,9 +956,9 @@
       const li = ev.currentTarget.closest("[data-group]");
       const g = li && fight.payload.groups.find((x) => x.id === li.dataset.group);
       try {
-        if (act === "place") {
+        if (act === "place" || act === "scatter-area" || act === "scatter-room") {
           await this.minimize();
-          const ok = await placeGroup(fight, g);
+          const ok = act === "place" ? await placeGroup(fight, g) : await scatterGroup(fight, g, act === "scatter-area" ? "area" : "room");
           await this.maximize();
           if (ok) this.render();
         } else if (act === "hide") {
@@ -1007,7 +1172,7 @@
     for (const app of [ui.combat, ...foundry.applications.instances.values()].filter((a) => a instanceof foundry.applications.sidebar.tabs.CombatTracker)) if (app.rendered) labelSlots(app, app.element);
     const mod = game.modules.get(MOD);
     if (mod) mod.api = { open: EncounterWindow.open, paste: pasteDialog, parsePayload, candidatesFor, phaseIndex, getFight };
-    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
+    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
   }
 
   if (globalThis.game?.ready) setup();
