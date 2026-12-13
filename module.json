@@ -1,0 +1,36 @@
+{
+  "id": "obsidian-encounter-paste",
+  "title": "Obsidian Encounter Paste",
+  "description": "Paste a fight copied from the Encounter Sheet Obsidian plugin: actor copies in their own folder, click-to-place tokens (hidden or visible), a combat with a Lair entry, a GM battle-plan journal, and GM whispers for planned turns, stage changes, regeneration, arrivals and timed events.",
+  "version": "1.2.0",
+  "authors": [
+    {
+      "name": "Arriana Vasquez"
+    }
+  ],
+  "compatibility": {
+    "minimum": "13",
+    "verified": "14.371"
+  },
+  "relationships": {
+    "systems": [
+      {
+        "id": "dnd5e",
+        "type": "system",
+        "compatibility": {
+          "minimum": "5.0.0",
+          "verified": "6.1.2"
+        }
+      }
+    ]
+  },
+  "esmodules": [
+    "scripts/encounter-paste.js"
+  ],
+  "styles": [
+    "styles/encounter-paste.css"
+  ],
+  "url": "https://github.com/risi2112/obsidian-foundry-paste",
+  "manifest": "https://github.com/risi2112/obsidian-foundry-paste/releases/latest/download/module.json",
+  "download": "https://github.com/risi2112/obsidian-foundry-paste/releases/download/v1.2.0/module.zip"
+}

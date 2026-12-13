@@ -1,0 +1,42 @@
+.oep-window .window-content { padding: 10px 12px; }
+.oep-body { display: flex; flex-direction: column; gap: 8px; }
+.oep-dim { opacity: .7; font-size: 12px; margin: 0; }
+.oep-groups, .oep-events, .oep-recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.oep-group { border: 1px solid var(--color-border, #7a7971); border-radius: 6px; padding: 6px 8px; }
+.oep-group.is-missing { border-color: #c0392b; }
+.oep-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.oep-row.oep-sub { margin-top: 4px; font-size: 12px; }
+.oep-row select { flex: 1; min-width: 0; height: 24px; font-size: 12px; }
+.oep-name { font-weight: 600; }
+.oep-gap { flex: 1; }
+.oep-badge { font-size: 10px; padding: 1px 5px; border-radius: 8px; background: rgba(120, 120, 120, .25); white-space: nowrap; }
+.oep-row button, .oep-foot button, .oep-wide { width: auto; flex: 0 0 auto; height: 26px; line-height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.oep-eye.is-hidden { color: #d9a441; }
+.oep-place { background: rgba(70, 140, 90, .35); }
+.oep-warn { color: #e06b5a; font-size: 12px; margin-top: 3px; }
+.oep-event { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+.oep-event.is-done { opacity: .45; text-decoration: line-through; }
+.oep-when { min-width: 74px; font-weight: 600; }
+.oep-event .oep-name { flex: 1; font-weight: 400; }
+.oep-event label { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
+.oep-foot { display: flex; gap: 6px; justify-content: flex-end; margin-top: 4px; }
+.oep-cta { background: rgba(160, 60, 40, .45); }
+.oep-paste textarea { width: 100%; font-family: monospace; font-size: 11px; }
+.oep-recent a { cursor: pointer; text-decoration: underline; }
+.oep-card h3 { margin: 0 0 4px; font-size: 14px; border: 0; }
+.oep-card p { margin: 2px 0; }
+.oep-card button { margin-top: 4px; }
+.oep-list { margin: 4px 0; padding-left: 18px; }
+.oep-list .oep-cue { font-style: italic; }
+.oep-card.oep-public p { font-style: italic; }
+.combat-tracker-header .oep-paste-btn { margin-top: 4px; }
+.oep-recent li { padding: 4px 0; border-bottom: 1px solid rgba(120, 120, 120, .25); }
+.oep-recent li:last-child { border-bottom: 0; }
+.oep-recent-who { font-size: 12px; }
+.oep-recent .oep-dim { font-size: 11px; }
+.oep-recent-line { display: flex; align-items: flex-start; gap: 6px; }
+.oep-recent-line > span { flex: 1; }
+.oep-trash { flex: 0 0 auto; width: 28px; height: 24px; line-height: 22px; padding: 0; font-size: 12px; }
+.oep-trash:hover, .oep-danger:hover { color: #e06b5a; }
+.oep-foot .oep-gap { flex: 1; }
+.oep-prepped .oep-recent { max-height: 60vh; overflow-y: auto; }
