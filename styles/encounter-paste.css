@@ -48,8 +48,8 @@
 .oep-loot { font-size: 12px; }
 .oep-loot button { height: 24px; line-height: 22px; font-size: 12px; width: auto; padding: 0 8px; }
 
-/* Combat tracker: one compact row of tools */
-.oep-tools { display: flex; gap: 4px; width: 100%; padding: 2px 0; }
-.oep-tools button { flex: 1 1 0; min-width: 0; height: 24px; line-height: 22px; padding: 0 4px; font-size: 11px; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; overflow: hidden; }
-.oep-tools button i { font-size: 11px; margin: 0; }
-.oep-tools button span { overflow: hidden; text-overflow: ellipsis; }
+/* Combat tracker: the tools as a compact 2x2 grid */
+.combat-tracker-header .oep-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; width: 100%; padding: 2px 0; flex: 0 0 auto; height: auto; }
+.oep-tools > button { min-height: 0 !important; height: 26px !important; flex: 0 0 auto !important; width: 100%; margin: 0; padding: 0 6px !important; font-size: 12px !important; line-height: 24px !important; display: flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; overflow: hidden; }
+.oep-tools > button i { font-size: 11px; margin: 0; }
+.oep-tools > button span { overflow: hidden; text-overflow: ellipsis; }

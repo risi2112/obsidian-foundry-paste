@@ -1646,7 +1646,7 @@
       if (!n) return original();
       const choice = await foundry.applications.api.DialogV2.wait({
         window: { title: "Clear the chat log", icon: "fa-solid fa-trash" },
-        content: `<p>There ${n === 1 ? "is 1 roll" : `are ${n} rolls`} in the chat. Save them for GM PA's scouting reports before clearing?</p>`,
+        content: `<p>There ${n === 1 ? "is 1 roll" : `are ${n} rolls`} in the chat. Save ${n === 1 ? "it" : "them"} for GM PA's scouting reports before clearing?</p>`,
         buttons: [
           { action: "save", label: "Save, then clear", icon: "fa-solid fa-floppy-disk", default: true },
           { action: "clear", label: "Clear without saving", icon: "fa-solid fa-trash" },
