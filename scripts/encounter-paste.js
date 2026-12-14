@@ -1552,30 +1552,136 @@
     ui.notifications.info(`Copied ${plural(n, "monster")} from ${scene.name}${payload.groups.length > 1 ? ` in ${plural(payload.groups.length, "group")} (${payload.groups.map((g) => g.name).join(", ")})` : ""}. In Obsidian, run "Paste from Foundry".`);
   }
 
+
+  /* ------------------------------------------------------------------ Save combat stats */
+
+  const STATS_DIR = "obsidian-combat-stats";
+
+  /** Remember which combat round a roll happened in (runs on whoever makes the roll). */
+  function tagRound(doc) {
+    try {
+      const c = game.combat;
+      if (!c?.started) return;
+      doc.updateSource({ [`flags.${MOD}.combat`]: { id: c.id, round: c.round, turn: c.turn, scene: c.scene?.name || canvas.scene?.name || "" } });
+    } catch (e) { /* never block a chat message */ }
+  }
+
+  function d20Of(roll) {
+    const d = roll?.dice?.find((x) => x.faces === 20);
+    const r = d?.results?.find((x) => x.active !== false);
+    return r ? r.result : null;
+  }
+
+  /** One row per roll message: who, with what, the total, the d20, targets and hit or miss, and the combat round. */
+  function statRows() {
+    const rows = [];
+    for (const m of game.messages.contents) {
+      const f = m.flags?.dnd5e || {};
+      const type = f.roll?.type || (m.rolls?.length ? "other" : null);
+      if (!type) continue;
+      const actor = m.speaker?.actor ? game.actors.get(m.speaker.actor) : null;
+      let item = "";
+      try { item = (f.item?.uuid && fromUuidSync(f.item.uuid)?.name) || (f.activity?.uuid && fromUuidSync(f.activity.uuid)?.item?.name) || ""; } catch (e) { item = ""; }
+      const roll = m.rolls?.[0];
+      const total = m.rolls?.reduce((t, r) => t + (Number(r.total) || 0), 0) ?? null;
+      const nat = d20Of(roll);
+      const crit = !!(roll?.isCritical || (type === "attack" && nat === 20));
+      const fumble = !!(roll?.isFumble || (type === "attack" && nat === 1));
+      const targets = (f.targets || []).map((t) => {
+        const ac = Number(t.ac);
+        const out = { name: t.name, ac: Number.isFinite(ac) ? ac : null };
+        if (type === "attack" && out.ac != null) out.hit = crit || (!fumble && total >= out.ac);
+        return out;
+      });
+      const c = m.flags?.[MOD]?.combat || null;
+      rows.push({
+        id: m.id, t: new Date(m.timestamp).toISOString(), user: m.author?.name || "",
+        actor: actor?.name || m.speaker?.alias || "", pc: !!actor?.hasPlayerOwner, type,
+        item, activity: f.activity?.type || "",
+        flavor: String(m.flavor || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120),
+        total, nat, adv: roll?.options?.advantageMode ?? null, crit, fumble,
+        damageTypes: type === "damage" ? [...new Set((m.rolls || []).map((r) => r.options?.type).filter(Boolean))] : undefined,
+        targets, round: c?.round ?? null, turn: c?.turn ?? null, combat: c?.id ?? null, scene: c?.scene || "",
+      });
+    }
+    return rows;
+  }
+
+  /** Save this chat's rolls to Foundry's data folder (obsidian-combat-stats/<world>/), or download them if that fails. */
+  async function saveCombatStats({ quiet = false } = {}) {
+    if (!game.user.isGM) return false;
+    const rows = statRows();
+    if (!rows.length) { if (!quiet) ui.notifications.info("No rolls in the chat log to save."); return true; }
+    const stamp = new Date().toISOString().replace(/[:]/g, "-").slice(0, 16);
+    const payload = { format: "foundry-combat-stats", v: 1, world: game.world.id, worldTitle: game.world.title, made: new Date().toISOString(), rolls: rows };
+    const name = `${game.world.id}-${stamp}.json`;
+    const dir = `${STATS_DIR}/${game.world.id}`;
+    const FP = foundry.applications?.apps?.FilePicker?.implementation || globalThis.FilePicker;
+    try {
+      for (const p of [STATS_DIR, dir]) { try { await FP.createDirectory("data", p); } catch (e) { /* exists */ } }
+      const file = new File([JSON.stringify(payload)], name, { type: "application/json" });
+      const res = await FP.upload("data", dir, file, {}, { notify: false });
+      if (res === false || res?.status === "error") throw new Error(res?.message || "upload refused");
+      ui.notifications.info(`Saved ${plural(rows.length, "roll")} to ${dir}/${name}.`);
+      return true;
+    } catch (e) {
+      console.warn(`${MOD} | couldn't save combat stats to the data folder, downloading instead`, e);
+      try {
+        foundry.utils.saveDataToFile(JSON.stringify(payload), "application/json", name);
+        ui.notifications.info(`Downloaded ${plural(rows.length, "roll")} as ${name}.`);
+        return true;
+      } catch (e2) { ui.notifications.error(`Couldn't save combat stats: ${e2.message || e2}`); return false; }
+    }
+  }
+
+  /** The chat trash button: offer to save the rolls first. */
+  function wrapFlush() {
+    const coll = game.messages;
+    if (!coll || coll._oepFlush) return;
+    const original = coll.flush.bind(coll);
+    coll._oepFlush = original;
+    coll.flush = async function () {
+      if (!game.user.isGM) return original();
+      const n = statRows().length;
+      if (!n) return original();
+      const choice = await foundry.applications.api.DialogV2.wait({
+        window: { title: "Clear the chat log", icon: "fa-solid fa-trash" },
+        content: `<p>There ${n === 1 ? "is 1 roll" : `are ${n} rolls`} in the chat. Save them for GM PA's scouting reports before clearing?</p>`,
+        buttons: [
+          { action: "save", label: "Save, then clear", icon: "fa-solid fa-floppy-disk", default: true },
+          { action: "clear", label: "Clear without saving", icon: "fa-solid fa-trash" },
+          { action: "cancel", label: "Cancel" },
+        ],
+        rejectClose: false,
+      });
+      if (!choice || choice === "cancel") return;
+      if (choice === "save" && !(await saveCombatStats({ quiet: true }))) return;
+      await ChatMessage.implementation.deleteDocuments([], { deleteAll: true });
+      const jump = document.querySelector(".jump-to-bottom");
+      if (jump) jump.hidden = true;
+    };
+  }
+
   function addTrackerButton(app, html) {
     if (!game.user.isGM) return;
     const root = html instanceof HTMLElement ? html : html[0];
     const nav = root?.querySelector(".combat-tracker-header nav.encounters, .combat-tracker-header");
     if (!nav || nav.querySelector(".oep-paste-btn")) return;
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "combat-control-lg oep-paste-btn";
-    b.innerHTML = `<i class="fa-solid fa-paste" inert></i><span>Paste encounter</span>`;
-    b.addEventListener("click", (ev) => { ev.preventDefault(); pasteDialog(); });
-    nav.appendChild(b);
-    const l = document.createElement("button");
-    l.type = "button";
-    l.className = "combat-control-lg oep-paste-btn oep-prepped-btn";
-    l.innerHTML = `<i class="fa-solid fa-list" inert></i><span>Prepped encounters</span>`;
-    l.addEventListener("click", (ev) => { ev.preventDefault(); preppedDialog(); });
-    nav.appendChild(l);
-    const o = document.createElement("button");
-    o.type = "button";
-    o.className = "combat-control-lg oep-paste-btn oep-obsidian-btn";
-    o.dataset.tooltip = "Copy this scene's monsters (or the selected tokens) for GM PA in Obsidian";
-    o.innerHTML = `<i class="fa-solid fa-file-export" inert></i><span>Copy for Obsidian</span>`;
-    o.addEventListener("click", (ev) => { ev.preventDefault(); copyForObsidian(); });
-    nav.appendChild(o);
+    const row = document.createElement("div");
+    row.className = "oep-paste-btn oep-tools";
+    const mk = (icon, label, tip, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.tooltip = tip;
+      b.innerHTML = `<i class="fa-solid ${icon}" inert></i><span>${label}</span>`;
+      b.addEventListener("click", (ev) => { ev.preventDefault(); fn(); });
+      row.appendChild(b);
+    };
+    mk("fa-paste", "Paste", "Paste an encounter from GM PA", pasteDialog);
+    mk("fa-list", "Prepped", "Prepped encounters", preppedDialog);
+    mk("fa-file-export", "To Obsidian", "Copy this scene's monsters (or the selected tokens) for GM PA in Obsidian", copyForObsidian);
+    mk("fa-chart-simple", "Save stats", "Save the chat log's rolls (hits, misses, targets, rounds) for GM PA's scouting reports", () => saveCombatStats());
+    nav.appendChild(row);
   }
 
   /* ------------------------------------------------------------------ boot */
@@ -1588,12 +1694,14 @@
     registerRuntime();
     hookIds.push(["renderCombatTracker", Hooks.on("renderCombatTracker", addTrackerButton)]);
     hookIds.push(["renderCombatTracker", Hooks.on("renderCombatTracker", labelSlots)]);
+    hookIds.push(["preCreateChatMessage", Hooks.on("preCreateChatMessage", tagRound)]);
+    if (game.user.isGM) wrapFlush();
     document.querySelectorAll(".oep-paste-btn").forEach((b) => b.remove());
     if (ui.combat?.rendered) addTrackerButton(ui.combat, ui.combat.element);
     for (const app of [ui.combat, ...foundry.applications.instances.values()].filter((a) => a instanceof foundry.applications.sidebar.tabs.CombatTracker)) if (app.rendered) labelSlots(app, app.element);
     const mod = game.modules.get(MOD);
     if (mod) mod.api = { open: EncounterWindow.open, paste: pasteDialog, parsePayload, candidatesFor, phaseIndex, getFight };
-    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, copyForObsidian, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { copyForObsidian, tokenStatblock, tokenGroup, clusters, clusterName, scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
+    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, copyForObsidian, saveCombatStats, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { statRows, saveCombatStats, wrapFlush, tagRound, copyForObsidian, tokenStatblock, tokenGroup, clusters, clusterName, scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
   }
 
   if (globalThis.game?.ready) setup();

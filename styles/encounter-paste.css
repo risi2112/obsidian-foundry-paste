@@ -47,3 +47,9 @@
 .oep-mob th:first-child, .oep-mob td:first-child { text-align: left; }
 .oep-loot { font-size: 12px; }
 .oep-loot button { height: 24px; line-height: 22px; font-size: 12px; width: auto; padding: 0 8px; }
+
+/* Combat tracker: one compact row of tools */
+.oep-tools { display: flex; gap: 4px; width: 100%; padding: 2px 0; }
+.oep-tools button { flex: 1 1 0; min-width: 0; height: 24px; line-height: 22px; padding: 0 4px; font-size: 11px; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; overflow: hidden; }
+.oep-tools button i { font-size: 11px; margin: 0; }
+.oep-tools button span { overflow: hidden; text-overflow: ellipsis; }
