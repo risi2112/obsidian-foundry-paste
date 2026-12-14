@@ -2,7 +2,7 @@
   "id": "obsidian-encounter-paste",
   "title": "Obsidian Encounter Paste",
   "description": "Paste a fight copied from the Encounter Sheet Obsidian plugin: actor copies in their own folder, click-to-place tokens (hidden or visible), a combat with a Lair entry, a GM battle-plan journal, and GM whispers for planned turns, stage changes, regeneration, arrivals and timed events. Copy for Obsidian sends a scene's monsters (or the selected tokens), with any stats you edited on the tokens, back to GM PA as combat plans, one per floor. Save stats keeps the chat log's rolls (hits, misses, targets, rounds) for GM PA's scouting reports, and clearing the chat offers to save them first.",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "authors": [
     {
       "name": "Arriana Vasquez"
@@ -32,5 +32,5 @@
   ],
   "url": "https://github.com/risi2112/obsidian-foundry-paste",
   "manifest": "https://github.com/risi2112/obsidian-foundry-paste/releases/latest/download/module.json",
-  "download": "https://github.com/risi2112/obsidian-foundry-paste/releases/download/v1.7.0/module.zip"
+  "download": "https://github.com/risi2112/obsidian-foundry-paste/releases/download/v1.7.1/module.zip"
 }

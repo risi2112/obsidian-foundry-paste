@@ -43,6 +43,6 @@ Bump `version` (and the `download` URL) in module.json and push to main. The Rel
 
 ## Save combat stats
 
-The combat tracker's **Save stats** button saves every roll in the chat log (who rolled, with what, the total and the d20, advantage, crits, the targets with hit or miss, and the combat round) as a JSON file in Foundry's data folder, under `obsidian-combat-stats/<world>/`. If the data folder can't be written to, the file downloads instead. GM PA's scouting reports read these files.
+The combat tracker's **Save stats** button saves every roll in the chat log (who rolled, with what, the total and the d20, advantage, crits, the targets with hit or miss, and the combat round) as a JSON file in Foundry's data folder, under `obsidian-combat-stats/<world>/`. If the data folder can't be written to, the file downloads instead. Each save also updates `obsidian-combat-stats/index.json`, the list of saved files, which GM PA's Update scouting reads over HTTP to pick up new sessions. (Tested on AWA: the save and the index both work.)
 
 Clicking the chat log's trash button asks first: **Save, then clear**, **Clear without saving** or **Cancel**. The round is recorded on each roll as it's made, so rolls made before updating to 1.7.0 have no round.
