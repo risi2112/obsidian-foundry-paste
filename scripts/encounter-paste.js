@@ -1456,13 +1456,43 @@
   /** Map notes on a scene, in the order they were made (e.g. Abandoned Cave, Stirge Cave, Pterafolk Nest, Pinnacle). */
   const noteLabels = (scene) => [...(scene.notes || [])].map((n) => ({ label: String(n.text || n.label || n.entry?.name || n.page?.name || "").trim(), x: n.x, y: n.y })).filter((n) => n.label);
 
+  /** Tokens standing together (each within `link` px of another in the group), so one floor's monsters stay together. */
+  function clusters(scene, docs) {
+    const link = scene.grid.size * 5;
+    const pts = docs.map((d) => ({ d, x: d.x + ((d.width || 1) * scene.grid.size) / 2, y: d.y + ((d.height || 1) * scene.grid.size) / 2, c: -1 }));
+    let n = 0;
+    for (const p of pts) {
+      if (p.c >= 0) continue;
+      p.c = n;
+      const stack = [p];
+      while (stack.length) { const q = stack.pop(); for (const r of pts) if (r.c < 0 && Math.hypot(r.x - q.x, r.y - q.y) <= link) { r.c = n; stack.push(r); } }
+      n++;
+    }
+    return pts;
+  }
+
+  /** Name for a cluster of tokens: their level (when the scene has several), else the map note nearest their middle, else a named region, else null. */
+  function clusterName(scene, members) {
+    const named = members.map((m) => tokenGroup(scene, m.d, true)).filter(Boolean);
+    if (named.length && named.every((x) => x === named[0])) return named[0];
+    const cx = members.reduce((t, m) => t + m.x, 0) / members.length, cy = members.reduce((t, m) => t + m.y, 0) / members.length;
+    const notes = noteLabels(scene);
+    if (notes.length > 1) {
+      let best = null, bd = Infinity;
+      for (const n of notes) { const d = Math.hypot(n.x - cx, n.y - cy); if (d < bd) { bd = d; best = n; } }
+      if (best && bd <= scene.grid.size * 30) return best.label;
+    }
+    return null;
+  }
+
   /** Which fight a token belongs to: its scene level (when there are several), else the nearest map note, else a named region, else the scene. */
-  function tokenGroup(scene, doc) {
+  function tokenGroup(scene, doc, levelsOnly) {
     try {
       const lv = doc.level ?? doc._source?.level;
       const lvDoc = lv && (scene.levels?.size > 1) && (scene.levels?.get?.(lv) || null);
       if (lvDoc?.name) return lvDoc.name;
     } catch (e) { /* no levels */ }
+    if (levelsOnly) return null;
     const c = { x: doc.x + ((doc.width || 1) * scene.grid.size) / 2, y: doc.y + ((doc.height || 1) * scene.grid.size) / 2 };
     try {
       const notes = noteLabels(scene);
@@ -1490,10 +1520,19 @@
     const docs = (picked.length ? picked : [...scene.tokens]).filter((d) => d.actor && d.actor.type === "npc" && !d.actor.hasPlayerOwner && (picked.length || d.disposition !== FRIENDLY));
     if (!docs.length) { ui.notifications.warn(picked.length ? "None of the selected tokens are monsters." : "No monster tokens on this scene."); return; }
     const groups = new Map();
+    const pts = clusters(scene, docs);
+    const nameOf = new Map();
+    const byCluster = new Map();
+    for (const p of pts) { if (!byCluster.has(p.c)) byCluster.set(p.c, []); byCluster.get(p.c).push(p); }
+    let unnamed = 0;
+    for (const [c, members] of byCluster) {
+      const nm = clusterName(scene, members) || (byCluster.size > 1 ? `Group ${++unnamed}` : scene.name);
+      for (const m of members) nameOf.set(m.d, nm);
+    }
     for (const d of docs) {
       let sb;
       try { sb = tokenStatblock(d); } catch (e) { console.warn(`${MOD} | couldn't read ${d.name}`, e); continue; }
-      const gname = tokenGroup(scene, d);
+      const gname = nameOf.get(d) || scene.name;
       if (!groups.has(gname)) groups.set(gname, new Map());
       const g = groups.get(gname);
       const baseName = String(sb.name).replace(/\s+\d+$/, "");
@@ -1554,7 +1593,7 @@
     for (const app of [ui.combat, ...foundry.applications.instances.values()].filter((a) => a instanceof foundry.applications.sidebar.tabs.CombatTracker)) if (app.rendered) labelSlots(app, app.element);
     const mod = game.modules.get(MOD);
     if (mod) mod.api = { open: EncounterWindow.open, paste: pasteDialog, parsePayload, candidatesFor, phaseIndex, getFight };
-    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, copyForObsidian, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { copyForObsidian, tokenStatblock, tokenGroup, scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
+    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, copyForObsidian, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { copyForObsidian, tokenStatblock, tokenGroup, clusters, clusterName, scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
   }
 
   if (globalThis.game?.ready) setup();

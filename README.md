@@ -30,7 +30,7 @@ Settings: prefer 2014 monsters; add player tokens to the combat.
 **Copy for Obsidian** in the combat tracker copies the monsters on the current scene (or only the tokens you've selected) for GM PA in Obsidian, where **Paste from Foundry** turns them into combat plans.
 
 - Each token's own stats are read, so tokens you edited on the scene (HP, AC, attacks, saves) come across as edited. Identical tokens are counted together.
-- Monsters are split into fights by the scene's levels when it has several, otherwise by the nearest map note (Firefinger's Abandoned Cave, Stirge Cave, Pterafolk Nest and Pinnacle), otherwise by named regions. Friendly tokens are left out unless you select them.
+- Monsters standing together (within 5 squares of each other) form one fight. Each fight is named by the scene's level when it has several, otherwise by the map note nearest the group's middle (Firefinger's Abandoned Cave, Stirge Cave, Pterafolk Nest and Pinnacle). Friendly tokens are left out unless you select them.
 - In Obsidian, any monster whose stats differ from your bestiary is saved as a homebrew statblock named "Monster (Scene)", and each fight gets its own combat plan.
 
 ## Install
