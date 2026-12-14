@@ -1279,6 +1279,31 @@
     }));
   }
 
+  /** An earlier paste of the same Obsidian plan (same note, else same name), so a re-copy updates it instead of adding another. */
+  function previousFight(p) {
+    const all = Object.values(fights());
+    const src = p.source && String(p.source);
+    const same = (f) => f.payload && f.payload.name === p.name;
+    const fromSrc = (f) => f.payload && src && f.payload.source === src;
+    // a combat plan note holds one fight, so a renamed plan still updates its earlier paste; a random-encounter table holds many, so match its rows by name too
+    const onePerNote = src && /(^|\/)(Combat plans|Fights)\//.test(src);
+    return all.find((f) => fromSrc(f) && same(f)) || (onePerNote && all.find(fromSrc)) || (!src && all.find((f) => same(f) && !f.payload.source)) || null;
+  }
+  /** A fight for this payload: the earlier one, cleared of its old copies, or a new one. */
+  async function freshFight(p) {
+    const prev = previousFight(p);
+    if (!prev) return { fight: { id: fightId(p), payload: p, groups: {}, created: Date.now() }, updated: false };
+    const placed = (st) => (st.tokenIds || []).some((id) => game.scenes.get(st.sceneId)?.tokens.get(id));
+    const keep = {};
+    for (const [gid, st] of Object.entries(prev.groups || {})) {
+      if (placed(st)) { keep[gid] = { hidden: st.hidden, tokenIds: st.tokenIds, sceneId: st.sceneId }; continue; }
+      const a = st.actorId && game.actors.get(st.actorId);
+      if (a) await a.delete();
+    }
+    const fight = { id: prev.id, payload: p, groups: keep, created: Date.now(), journalId: prev.journalId, folderId: prev.folderId };
+    return { fight, updated: true };
+  }
+
   async function pasteDialog() {
     const recent = recentFights(8);
     const list = recent.length ? `<p class="oep-dim">Or reopen:</p>${fightListHtml(recent)}` : "";
@@ -1300,18 +1325,20 @@
     if (payload.batch) {
       ui.notifications.info(`Setting up ${plural(payload.batch.length, "fight")}: finding monsters and making copies…`);
       const missing = [];
+      let updatedN = 0;
       for (const p of payload.batch) {
-        const fight = { id: fightId(p), payload: p, groups: {}, created: Date.now() };
+        const { fight, updated } = await freshFight(p);
+        if (updated) updatedN++;
         await prepareFight(fight);
         await writeJournal(fight);
         for (const g of p.groups) if (!fight.groups[g.id].actorId) missing.push(`${clean(g.name)} (${p.name})`);
       }
       if (missing.length) ui.notifications.warn(`Couldn't find: ${missing.join(", ")}. Open the fight and drag an actor onto its row.`);
-      ui.notifications.info(`${plural(payload.batch.length, "fight")} ready.`);
+      ui.notifications.info(`${plural(payload.batch.length, "fight")} ready${updatedN ? ` (${updatedN} updated in place)` : ""}.`);
       return preppedDialog();
     }
-    ui.notifications.info(`Setting up "${payload.name}": finding monsters and making copies…`);
-    const fight = { id: fightId(payload), payload, groups: {}, created: Date.now() };
+    const { fight, updated } = await freshFight(payload);
+    ui.notifications.info(updated ? `Updating "${payload.name}": replacing its monster copies and battle plan…` : `Setting up "${payload.name}": finding monsters and making copies…`);
     await prepareFight(fight);
     await writeJournal(fight);
     const missing = payload.groups.filter((g) => !fight.groups[g.id].actorId).map((g) => clean(g.name));
@@ -1353,6 +1380,9 @@
       .replace(/@\w+\[([^\]]*)\]/g, (m, x) => String(x).split(".").pop())
       .replace(/\[\[\/\w+[^\]]*\]\]\{([^}]*)\}/g, "$1")
       .replace(/\[\[\/(?:r|roll|damage)\s+([^\]]*)\]\]/g, "$1")
+      .replace(/\[\[\/item\s+([^\]]+)\]\]/g, (m, x) => String(x).replace(/\s+(?:format|activity)=\S+/g, "").trim().toLowerCase())
+      .replace(/&Reference\[[^\]]*\]\{([^}]*)\}/g, "$1")
+      .replace(/&Reference\[([^\]\s]*)[^\]]*\]/g, "$1")
       .replace(/\[\[\/\w+[^\]]*\]\]/g, "")
       .replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>\s*<p[^>]*>/gi, "\n").replace(/<[^>]+>/g, "")
       .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&rsquo;/g, "'");
