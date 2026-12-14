@@ -1622,6 +1622,7 @@
       const file = new File([JSON.stringify(payload)], name, { type: "application/json" });
       const res = await FP.upload("data", dir, file, {}, { notify: false });
       if (res === false || res?.status === "error") throw new Error(res?.message || "upload refused");
+      await updateStatsIndex(FP, { world: game.world.id, title: game.world.title, file: `${dir}/${name}`, made: payload.made, rolls: rows.length });
       ui.notifications.info(`Saved ${plural(rows.length, "roll")} to ${dir}/${name}.`);
       return true;
     } catch (e) {
@@ -1632,6 +1633,21 @@
         return true;
       } catch (e2) { ui.notifications.error(`Couldn't save combat stats: ${e2.message || e2}`); return false; }
     }
+  }
+
+  /** obsidian-combat-stats/index.json lists every saved file, so GM PA can find new ones over HTTP. */
+  async function updateStatsIndex(FP, entry) {
+    let idx = { format: "foundry-combat-stats-index", v: 1, files: [] };
+    try {
+      const res = await fetch(`${foundry.utils.getRoute(`${STATS_DIR}/index.json`)}?t=${Date.now()}`, { cache: "no-store" });
+      if (res.ok) { const j = await res.json(); if (Array.isArray(j.files)) idx = j; }
+    } catch (e) { /* first save */ }
+    idx.files = idx.files.filter((f) => f.file !== entry.file);
+    idx.files.push(entry);
+    idx.updated = new Date().toISOString();
+    try {
+      await FP.upload("data", STATS_DIR, new File([JSON.stringify(idx)], "index.json", { type: "application/json" }), {}, { notify: false });
+    } catch (e) { console.warn(`${MOD} | couldn't update ${STATS_DIR}/index.json`, e); }
   }
 
   /** The chat trash button: offer to save the rolls first. */
@@ -1701,7 +1717,7 @@
     for (const app of [ui.combat, ...foundry.applications.instances.values()].filter((a) => a instanceof foundry.applications.sidebar.tabs.CombatTracker)) if (app.rendered) labelSlots(app, app.element);
     const mod = game.modules.get(MOD);
     if (mod) mod.api = { open: EncounterWindow.open, paste: pasteDialog, parsePayload, candidatesFor, phaseIndex, getFight };
-    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, copyForObsidian, saveCombatStats, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { statRows, saveCombatStats, wrapFlush, tagRound, copyForObsidian, tokenStatblock, tokenGroup, clusters, clusterName, scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
+    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, copyForObsidian, saveCombatStats, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { statRows, saveCombatStats, updateStatsIndex, wrapFlush, tagRound, copyForObsidian, tokenStatblock, tokenGroup, clusters, clusterName, scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
   }
 
   if (globalThis.game?.ready) setup();
