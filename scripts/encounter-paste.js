@@ -95,6 +95,20 @@
       if (a.type !== "npc" || flag(a, "fightId")) continue;
       if (want.has(key(a.name))) out.push({ uuid: a.uuid, name: a.name, where: a.folder ? `World · ${a.folder.name}` : "World", hp: a.system?.attributes?.hp?.max ?? null, rules: rulesOf(a), world: true });
     }
+    // monsters that only live as tokens on a map (an adventure's unlinked tokens whose actor was deleted, like Nrak)
+    const seen = new Set();
+    const scenes = [canvas.scene, ...game.scenes.contents.filter((x) => x !== canvas.scene)].filter(Boolean);
+    for (const sc of scenes) for (const t of sc.tokens) {
+      const a = t.actor;
+      if (!a || a.type !== "npc" || flag(t, "fightId") || flag(a, "fightId")) continue;
+      if (t.actorLink && game.actors.get(t.actorId)) continue; // already listed as a world actor
+      if (!want.has(key(t.name)) && !want.has(key(a.name))) continue;
+      const hp = a.system?.attributes?.hp?.max ?? null;
+      const k = `${key(a.name)}|${hp}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ uuid: a.uuid, name: a.name, where: `Token on ${sc.name}`, hp, rules: rulesOf(a), world: true });
+    }
     const packs = [];
     const ddb = game.settings.settings.has("ddb-importer.entity-monster-compendium") ? game.settings.get("ddb-importer", "entity-monster-compendium") : null;
     if (ddb && game.packs.get(ddb)) packs.push(game.packs.get(ddb));
@@ -181,6 +195,13 @@
     if (!src) return { error: "not found" };
     const data = src.pack ? game.actors.fromCompendium(src) : src.toObject();
     delete data._id;
+    // copied from a map token: carry its art and size over to the new actor
+    if (src.isToken && src.token) {
+      const t = src.token;
+      foundry.utils.setProperty(data, "prototypeToken.texture.src", t.texture?.src || data.img);
+      for (const k of ["width", "height", "disposition", "sight", "detectionModes"]) if (t[k] !== undefined) foundry.utils.setProperty(data, `prototypeToken.${k}`, foundry.utils.deepClone(t[k]));
+      if (!data.img || /mystery-man/.test(data.img)) data.img = t.texture?.src || data.img;
+    }
     data.name = clean(g.name) || data.name;
     data.folder = folder.id;
     data.ownership = { default: 0 };
@@ -1289,19 +1310,54 @@
     const onePerNote = src && /(^|\/)(Combat plans|Fights)\//.test(src);
     return all.find((f) => fromSrc(f) && same(f)) || (onePerNote && all.find(fromSrc)) || (!src && all.find((f) => same(f) && !f.payload.source)) || null;
   }
-  /** A fight for this payload: the earlier one, cleared of its old copies, or a new one. */
+  /** A fight for this payload: the earlier one (its tokens on the map noted, to be swapped for the new copies), or a new one. */
   async function freshFight(p) {
     const prev = previousFight(p);
-    if (!prev) return { fight: { id: fightId(p), payload: p, groups: {}, created: Date.now() }, updated: false };
-    const placed = (st) => (st.tokenIds || []).some((id) => game.scenes.get(st.sceneId)?.tokens.get(id));
-    const keep = {};
+    if (!prev) return { fight: { id: fightId(p), payload: p, groups: {}, created: Date.now() }, updated: false, moves: {}, oldActors: [] };
+    const moves = {};
+    const oldActors = [];
     for (const [gid, st] of Object.entries(prev.groups || {})) {
-      if (placed(st)) { keep[gid] = { hidden: st.hidden, tokenIds: st.tokenIds, sceneId: st.sceneId }; continue; }
-      const a = st.actorId && game.actors.get(st.actorId);
-      if (a) await a.delete();
+      if (st.actorId && game.actors.get(st.actorId)) oldActors.push(st.actorId);
+      const scene = st.sceneId && game.scenes.get(st.sceneId);
+      const toks = scene ? (st.tokenIds || []).map((id) => scene.tokens.get(id)).filter(Boolean) : [];
+      if (toks.length) moves[gid] = { sceneId: scene.id, toks: toks.map((t) => ({ id: t.id, x: t.x, y: t.y, elevation: t.elevation, hidden: t.hidden, name: t.name })) };
     }
+    const keep = {};
+    for (const gid of Object.keys(moves)) keep[gid] = { hidden: prev.groups[gid].hidden, tokenIds: [], sceneId: null };
     const fight = { id: prev.id, payload: p, groups: keep, created: Date.now(), journalId: prev.journalId, folderId: prev.folderId };
-    return { fight, updated: true };
+    return { fight, updated: true, moves, oldActors };
+  }
+
+  /** After a re-paste: put the new copies where the old tokens stood (same spots, names, hidden), then drop the old copies. */
+  async function swapTokens(fight, moves, oldActors) {
+    let swapped = 0, removed = 0;
+    for (const [gid, mv] of Object.entries(moves)) {
+      const scene = game.scenes.get(mv.sceneId);
+      if (!scene) continue;
+      const g = fight.payload.groups.find((x) => x.id === gid);
+      const st = g && fight.groups[gid];
+      const actor = st && st.actorId && game.actors.get(st.actorId);
+      const oldIds = mv.toks.map((t) => t.id).filter((id) => scene.tokens.get(id));
+      if (!actor) { if (oldIds.length) { await scene.deleteEmbeddedDocuments("Token", oldIds); removed += oldIds.length; } continue; }
+      const docs = [];
+      for (const t of mv.toks.slice(0, g.count)) {
+        const data = (await actor.getTokenDocument({ x: t.x, y: t.y, elevation: t.elevation, hidden: t.hidden })).toObject();
+        if (g.count > 1 && t.name) { data.name = t.name; data.appendNumber = false; }
+        docs.push(data);
+      }
+      if (oldIds.length) await scene.deleteEmbeddedDocuments("Token", oldIds);
+      const made = docs.length ? await scene.createEmbeddedDocuments("Token", docs) : [];
+      st.sceneId = scene.id;
+      st.tokenIds = made.map((t) => t.id);
+      swapped += made.length;
+      removed += Math.max(0, oldIds.length - made.length);
+    }
+    for (const id of oldActors) {
+      const a = game.actors.get(id);
+      if (a && !Object.values(fight.groups).some((st) => st.actorId === id)) await a.delete();
+    }
+    await saveFight(fight);
+    return { swapped, removed };
   }
 
   async function pasteDialog() {
@@ -1327,20 +1383,25 @@
       const missing = [];
       let updatedN = 0;
       for (const p of payload.batch) {
-        const { fight, updated } = await freshFight(p);
+        const { fight, updated, moves, oldActors } = await freshFight(p);
         if (updated) updatedN++;
         await prepareFight(fight);
         await writeJournal(fight);
+        if (updated) await swapTokens(fight, moves, oldActors);
         for (const g of p.groups) if (!fight.groups[g.id].actorId) missing.push(`${clean(g.name)} (${p.name})`);
       }
       if (missing.length) ui.notifications.warn(`Couldn't find: ${missing.join(", ")}. Open the fight and drag an actor onto its row.`);
       ui.notifications.info(`${plural(payload.batch.length, "fight")} ready${updatedN ? ` (${updatedN} updated in place)` : ""}.`);
       return preppedDialog();
     }
-    const { fight, updated } = await freshFight(payload);
+    const { fight, updated, moves, oldActors } = await freshFight(payload);
     ui.notifications.info(updated ? `Updating "${payload.name}": replacing its monster copies and battle plan…` : `Setting up "${payload.name}": finding monsters and making copies…`);
     await prepareFight(fight);
     await writeJournal(fight);
+    if (updated) {
+      const { swapped, removed } = await swapTokens(fight, moves, oldActors);
+      ui.notifications.info(`Updated "${payload.name}"${swapped ? `: swapped ${plural(swapped, "token")} on the map for the new stats` : ""}${removed ? `, removed ${removed} no longer in the plan` : ""}.`);
+    }
     const missing = payload.groups.filter((g) => !fight.groups[g.id].actorId).map((g) => clean(g.name));
     if (missing.length) ui.notifications.warn(`Couldn't find: ${missing.join(", ")}. Drag an actor onto its row.`);
     EncounterWindow.open(fight.id);
