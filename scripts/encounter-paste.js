@@ -1341,6 +1341,178 @@
     }
   }
 
+  /* ------------------------------------------------------------------ Copy for Obsidian
+   * The other direction: the monsters on a scene (or the selected tokens) as statblocks GM PA can plan with.
+   * Each token's own stats are read, so tokens edited on the scene come across as edited. Identical tokens
+   * are counted together, and the scene's levels (or named regions) become separate fights.
+   */
+  const OBS_FORMAT = "foundry-tokens";
+  const htmlText = (h) => {
+    let t = String(h || "")
+      .replace(/@\w+\[[^\]]*\]\{([^}]*)\}/g, "$1")
+      .replace(/@\w+\[([^\]]*)\]/g, (m, x) => String(x).split(".").pop())
+      .replace(/\[\[\/\w+[^\]]*\]\]\{([^}]*)\}/g, "$1")
+      .replace(/\[\[\/(?:r|roll|damage)\s+([^\]]*)\]\]/g, "$1")
+      .replace(/\[\[\/\w+[^\]]*\]\]/g, "")
+      .replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>\s*<p[^>]*>/gi, "\n").replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&rsquo;/g, "'");
+    return t.replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+  };
+  const avgOf = (formula) => {
+    try { const r = new Roll(String(formula)); const min = r.evaluateSync({ minimize: true }).total; const max = new Roll(String(formula)).evaluateSync({ maximize: true }).total; return Math.floor((min + max) / 2); } catch (e) { return null; }
+  };
+  const label = (cfg, k) => { const v = cfg?.[k]; return (typeof v === "string" ? v : v?.label) || k; };
+  const signed = (n) => (n >= 0 ? `+${n}` : `${n}`);
+
+  /** One activity → statblock text GM PA can read ("+6 to hit … Hit: 7 (1d10 + 2) piercing damage"). */
+  function activityText(item, act) {
+    const parts = [];
+    const dmg = [];
+    for (const d of act?.labels?.damage || act?.labels?.damages || []) {
+      const f = String(d.formula || "").trim();
+      if (!f) continue;
+      const avg = avgOf(f);
+      dmg.push(`${avg ?? f} (${f}) ${label(CONFIG.DND5E.damageTypes, d.damageType || "")} damage`.replace(/\s+damage$/, " damage"));
+    }
+    if (act?.type === "attack") {
+      const hit = act.labels?.toHit || act.labels?.modifier || "";
+      const kind = act.attack?.type?.value === "ranged" ? "Ranged" : "Melee";
+      const range = act.labels?.range || item.labels?.range || "";
+      parts.push(`${kind} Weapon Attack: ${hit} to hit${range ? `, ${range}` : ""}, one target.${dmg.length ? ` Hit: ${dmg.join(" plus ")}.` : ""}`);
+    } else if (act?.type === "save") {
+      const dc = act.save?.dc?.value ?? act.labels?.save ?? "";
+      const abil = [...(act.save?.ability || [])].map((k) => label(CONFIG.DND5E.abilities, k)).join(" or ");
+      parts.push(`DC ${String(dc).replace(/^DC\s*/i, "")} ${abil} saving throw${dmg.length ? `, taking ${dmg.join(" plus ")} on a failed save` : ""}.`);
+    } else if (dmg.length) parts.push(`Hit: ${dmg.join(" plus ")}.`);
+    return parts.join(" ");
+  }
+
+  /** A token's actor as a Fantasy Statblocks statblock. */
+  function tokenStatblock(tokenDoc) {
+    const a = tokenDoc.actor;
+    const s = a.system || {};
+    const at = s.attributes || {};
+    const sb = {
+      name: tokenDoc.name || a.name,
+      size: label(CONFIG.DND5E.actorSizes, s.traits?.size || "med"),
+      type: s.details?.type?.value || "",
+      subtype: s.details?.type?.subtype || "",
+      alignment: s.details?.alignment || "",
+      ac: at.ac?.value ?? null,
+      hp: at.hp?.max ?? at.hp?.value ?? null,
+      hit_dice: at.hp?.formula || "",
+      speed: Object.entries(at.movement || {}).filter(([k, v]) => typeof v === "number" && v > 0).map(([k, v]) => (k === "walk" ? `${v} ft.` : `${k} ${v} ft.`)).join(", "),
+      stats: ["str", "dex", "con", "int", "wis", "cha"].map((k) => s.abilities?.[k]?.value ?? 10),
+      saves: [],
+      damage_vulnerabilities: "", damage_resistances: "", damage_immunities: "", condition_immunities: "",
+      senses: "", languages: "",
+      cr: s.details?.cr != null ? String(s.details.cr === 0.125 ? "1/8" : s.details.cr === 0.25 ? "1/4" : s.details.cr === 0.5 ? "1/2" : s.details.cr) : "",
+      traits: [], actions: [], bonus_actions: [], reactions: [], legendary_actions: [],
+      source: "Foundry",
+    };
+    for (const k of ["str", "dex", "con", "int", "wis", "cha"]) {
+      const ab = s.abilities?.[k];
+      if (!ab?.proficient) continue;
+      const v = typeof ab.save === "object" ? ab.save?.value : ab.save;
+      if (typeof v === "number") sb.saves.push({ [label(CONFIG.DND5E.abilities, k).toLowerCase()]: v });
+    }
+    const trait = (t, cfg) => [...(t?.value || [])].map((k) => label(cfg, k).toLowerCase()).concat(t?.custom ? String(t.custom).split(/;\s*/) : []).filter(Boolean).join(", ");
+    sb.damage_vulnerabilities = trait(s.traits?.dv, CONFIG.DND5E.damageTypes);
+    sb.damage_resistances = trait(s.traits?.dr, CONFIG.DND5E.damageTypes);
+    sb.damage_immunities = trait(s.traits?.di, CONFIG.DND5E.damageTypes);
+    sb.condition_immunities = trait(s.traits?.ci, CONFIG.DND5E.conditionTypes);
+    const sen = at.senses?.ranges || at.senses || {};
+    sb.senses = Object.entries(sen).filter(([k, v]) => typeof v === "number" && v > 0).map(([k, v]) => `${k} ${v} ft.`).join(", ");
+    sb.languages = [...(s.traits?.languages?.value || [])].map((k) => String(k)).join(", ");
+    const legMax = s.resources?.legact?.max || 0;
+    for (const item of a.items) {
+      if (!["weapon", "feat", "spell", "consumable", "equipment"].includes(item.type)) continue;
+      if (item.type === "spell" || (item.type === "equipment" && !(item.system.activities?.size))) continue;
+      const desc = htmlText(item.system.description?.value || "");
+      const acts = [...(item.system.activities?.values?.() || [])];
+      const act = acts.find((x) => x.type === "attack") || acts.find((x) => x.type === "save") || acts[0] || null;
+      const actType = act?.activation?.type || item.system.activation?.type || "";
+      const cost = act?.activation?.value || item.system.activation?.value || 1;
+      let name = item.name;
+      const uses = item.system.uses;
+      if (uses?.recovery?.some?.((r) => r.period === "recharge")) { const r = uses.recovery.find((x) => x.period === "recharge"); name += ` (Recharge ${r.formula || 6}${String(r.formula || 6) === "6" ? "" : "–6"})`; }
+      else if (uses?.max && actType) name += ` (${uses.max}/Day)`;
+      const lead = acts.length ? [act, ...acts.filter((x) => x !== act)].map((x) => activityText(item, x)).filter(Boolean).join(" ") : "";
+      // the item's own text can still carry the stock numbers after a token was edited; keep its effects, drop its numbers
+      const extra = lead ? desc.replace(/\bextended\b\.?/g, "").split(/(?<=[.!?])\s+/).filter((x) => x.trim() && !/to hit|\bDC\s*\d+|\bHit:|\d+\s*\(\d*d\d+/i.test(x) && !/^[\w' -]+\.$/.test(x.trim())).join(" ").trim() : desc;
+      const text = [lead, extra].filter(Boolean).join(" ");
+      const entry = { name, desc: text || desc };
+      if (actType === "legendary") sb.legendary_actions.push({ ...entry, name: cost > 1 ? `${name} (Costs ${cost} Actions)` : name });
+      else if (actType === "bonus") sb.bonus_actions.push(entry);
+      else if (actType === "reaction") sb.reactions.push(entry);
+      else if (["action", "attack"].includes(actType) || act?.type === "attack") sb.actions.push(entry);
+      else if (item.type !== "weapon") sb.traits.push(entry);
+    }
+    if (legMax && sb.legendary_actions.length) sb.legendary_description = `${sb.name} can take ${legMax} legendary actions, choosing from the options below. Only one legendary action can be used at a time and only at the end of another creature's turn. ${sb.name} regains spent legendary actions at the start of its turn.`;
+    for (const k of Object.keys(sb)) if (Array.isArray(sb[k]) && !sb[k].length && k !== "stats") delete sb[k];
+    return sb;
+  }
+
+  /** Map notes on a scene, in the order they were made (e.g. Abandoned Cave, Stirge Cave, Pterafolk Nest, Pinnacle). */
+  const noteLabels = (scene) => [...(scene.notes || [])].map((n) => ({ label: String(n.text || n.label || n.entry?.name || n.page?.name || "").trim(), x: n.x, y: n.y })).filter((n) => n.label);
+
+  /** Which fight a token belongs to: its scene level (when there are several), else the nearest map note, else a named region, else the scene. */
+  function tokenGroup(scene, doc) {
+    try {
+      const lv = doc.level ?? doc._source?.level;
+      const lvDoc = lv && (scene.levels?.size > 1) && (scene.levels?.get?.(lv) || null);
+      if (lvDoc?.name) return lvDoc.name;
+    } catch (e) { /* no levels */ }
+    const c = { x: doc.x + ((doc.width || 1) * scene.grid.size) / 2, y: doc.y + ((doc.height || 1) * scene.grid.size) / 2 };
+    try {
+      const notes = noteLabels(scene);
+      if (notes.length > 1) {
+        let best = null, bd = Infinity;
+        for (const n of notes) { const d = Math.hypot(n.x - c.x, n.y - c.y); if (d < bd) { bd = d; best = n; } }
+        if (best && bd <= scene.grid.size * 25) return best.label;
+      }
+    } catch (e) { /* no notes */ }
+    try {
+      for (const r of scene.regions || []) {
+        if (!r.name || /no spawn/i.test(r.name)) continue;
+        const inside = r.testPoint ? r.testPoint({ ...c, elevation: doc.elevation ?? 0 }) : r.object?.testPoint?.(c, doc.elevation ?? 0);
+        if (inside) return r.name;
+      }
+    } catch (e) { /* no regions */ }
+    return scene.name;
+  }
+
+  async function copyForObsidian() {
+    const scene = canvas?.scene;
+    if (!scene) { ui.notifications.warn("Open a scene first."); return; }
+    const picked = canvas.tokens.controlled.map((t) => t.document);
+    const FRIENDLY = CONST.TOKEN_DISPOSITIONS?.FRIENDLY ?? 1;
+    const docs = (picked.length ? picked : [...scene.tokens]).filter((d) => d.actor && d.actor.type === "npc" && !d.actor.hasPlayerOwner && (picked.length || d.disposition !== FRIENDLY));
+    if (!docs.length) { ui.notifications.warn(picked.length ? "None of the selected tokens are monsters." : "No monster tokens on this scene."); return; }
+    const groups = new Map();
+    for (const d of docs) {
+      let sb;
+      try { sb = tokenStatblock(d); } catch (e) { console.warn(`${MOD} | couldn't read ${d.name}`, e); continue; }
+      const gname = tokenGroup(scene, d);
+      if (!groups.has(gname)) groups.set(gname, new Map());
+      const g = groups.get(gname);
+      const baseName = String(sb.name).replace(/\s+\d+$/, "");
+      const sig = JSON.stringify({ ...sb, name: baseName });
+      const cur = g.get(sig);
+      if (cur) cur.count += 1;
+      else g.set(sig, { name: baseName, count: 1, hidden: !!d.hidden, actorName: d.actor.name, statblock: { ...sb, name: baseName } });
+    }
+    const payload = {
+      format: OBS_FORMAT, v: 1, scene: scene.name, made: new Date().toISOString(), selectedOnly: !!picked.length,
+      groups: [...groups.entries()].map(([name, g]) => ({ name, creatures: [...g.values()] }))
+        .sort((a, b) => { const o = noteLabels(scene).map((n) => n.label); const ia = o.indexOf(a.name), ib = o.indexOf(b.name); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); }),
+    };
+    try { await navigator.clipboard.writeText(JSON.stringify(payload, null, 1)); }
+    catch (e) { ui.notifications.error(`Couldn't copy to the clipboard: ${e.message || e}`); return; }
+    const n = payload.groups.reduce((t, g) => t + g.creatures.reduce((u, c) => u + c.count, 0), 0);
+    ui.notifications.info(`Copied ${plural(n, "monster")} from ${scene.name}${payload.groups.length > 1 ? ` in ${plural(payload.groups.length, "group")} (${payload.groups.map((g) => g.name).join(", ")})` : ""}. In Obsidian, run "Paste from Foundry".`);
+  }
+
   function addTrackerButton(app, html) {
     if (!game.user.isGM) return;
     const root = html instanceof HTMLElement ? html : html[0];
@@ -1358,6 +1530,13 @@
     l.innerHTML = `<i class="fa-solid fa-list" inert></i><span>Prepped encounters</span>`;
     l.addEventListener("click", (ev) => { ev.preventDefault(); preppedDialog(); });
     nav.appendChild(l);
+    const o = document.createElement("button");
+    o.type = "button";
+    o.className = "combat-control-lg oep-paste-btn oep-obsidian-btn";
+    o.dataset.tooltip = "Copy this scene's monsters (or the selected tokens) for GM PA in Obsidian";
+    o.innerHTML = `<i class="fa-solid fa-file-export" inert></i><span>Copy for Obsidian</span>`;
+    o.addEventListener("click", (ev) => { ev.preventDefault(); copyForObsidian(); });
+    nav.appendChild(o);
   }
 
   /* ------------------------------------------------------------------ boot */
@@ -1375,7 +1554,7 @@
     for (const app of [ui.combat, ...foundry.applications.instances.values()].filter((a) => a instanceof foundry.applications.sidebar.tabs.CombatTracker)) if (app.rendered) labelSlots(app, app.element);
     const mod = game.modules.get(MOD);
     if (mod) mod.api = { open: EncounterWindow.open, paste: pasteDialog, parsePayload, candidatesFor, phaseIndex, getFight };
-    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
+    globalThis.ObsidianEncounterPaste = { open: EncounterWindow.open, paste: pasteDialog, copyForObsidian, prepped: preppedDialog, parsePayload, candidatesFor, phaseIndex, getFight, fights, _hookIds: hookIds, _internal: { copyForObsidian, tokenStatblock, tokenGroup, scatterWalls, noSpawnRegions, inNoSpawn, fireEvent, fireStageEvents, mobHtml, allDown, maybeLoot, scatterGroup, reachableCells, scatterSpots, pickArea, cleanupFight, preppedDialog, launchFight, linkCombat, labelSlots, legendaryBosses, prepareFight, placeGroup, setHidden, startCombat, onRound, onTurn, onHp, writeJournal, spotsAround, saveFight, EncounterWindow } };
   }
 
   if (globalThis.game?.ready) setup();
