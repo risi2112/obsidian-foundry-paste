@@ -1657,6 +1657,9 @@
     } catch (e) { /* never block a chat message */ }
   }
 
+  /** Chat message types dnd5e 6 uses for rolls. */
+  const ROLL_TYPES = new Set(["attack", "damage", "healing", "check", "save", "hitDie"]);
+
   function d20Of(roll) {
     const d = roll?.dice?.find((x) => x.faces === 20);
     const r = d?.results?.find((x) => x.active !== false);
@@ -1667,19 +1670,25 @@
   function statRows() {
     const rows = [];
     for (const m of game.messages.contents) {
+      // dnd5e 6 keeps roll details on the message itself (m.type, m.system); dnd5e 5 kept them in flags
       const f = m.flags?.dnd5e || {};
-      const type = f.roll?.type || (m.rolls?.length ? "other" : null);
-      if (!type) continue;
+      const sys = ROLL_TYPES.has(m.type) ? m.system || {} : null;
+      let type = sys ? m.type : f.roll?.type || (m.rolls?.length ? "other" : null);
+      if (sys && m.type === "save" && sys.type === "death") type = "death";
+      if (!type || (sys && !m.rolls?.length)) continue;
+      const src = sys || f;
       const actor = m.speaker?.actor ? game.actors.get(m.speaker.actor) : null;
-      let item = "";
-      try { item = (f.item?.uuid && fromUuidSync(f.item.uuid)?.name) || (f.activity?.uuid && fromUuidSync(f.activity.uuid)?.item?.name) || ""; } catch (e) { item = ""; }
+      const flavor = String(m.flavor || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+      const byUuid = (u) => { try { return u ? fromUuidSync(u, { strict: false }) : null; } catch (e) { return null; } };
+      let item = src.item?.name || byUuid(src.item?.uuid)?.name || byUuid(src.activity?.uuid)?.item?.name || "";
+      if (!item && /^(attack|damage|healing)$/.test(type)) item = flavor.match(/^(.+?) - (?:Attack|Damage|Healing) Roll/)?.[1] || "";
       const roll = m.rolls?.[0];
       const total = m.rolls?.reduce((t, r) => t + (Number(r.total) || 0), 0) ?? null;
       const nat = d20Of(roll);
       const crit = !!(roll?.isCritical || (type === "attack" && nat === 20));
       const fumble = !!(roll?.isFumble || (type === "attack" && nat === 1));
-      const targets = (f.targets || []).map((t) => {
-        const ac = Number(t.ac);
+      const targets = Array.from(src.targets || []).map((t) => {
+        const ac = t.ac == null ? NaN : Number(t.ac);
         const out = { name: t.name, ac: Number.isFinite(ac) ? ac : null };
         if (type === "attack" && out.ac != null) out.hit = crit || (!fumble && total >= out.ac);
         return out;
@@ -1688,10 +1697,9 @@
       rows.push({
         id: m.id, t: new Date(m.timestamp).toISOString(), user: m.author?.name || "",
         actor: actor?.name || m.speaker?.alias || "", pc: !!actor?.hasPlayerOwner, type,
-        item, activity: f.activity?.type || "",
-        flavor: String(m.flavor || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120),
+        item, activity: src.activity?.type || "", flavor,
         total, nat, adv: roll?.options?.advantageMode ?? null, crit, fumble,
-        damageTypes: type === "damage" ? [...new Set((m.rolls || []).map((r) => r.options?.type).filter(Boolean))] : undefined,
+        damageTypes: type === "damage" || type === "healing" ? [...new Set((m.rolls || []).map((r) => r.options?.type).filter(Boolean))] : undefined,
         targets, round: c?.round ?? null, turn: c?.turn ?? null, combat: c?.id ?? null, scene: c?.scene || "",
       });
     }
@@ -1705,7 +1713,7 @@
     if (!rows.length) { if (!quiet) ui.notifications.info("No rolls in the chat log to save."); return true; }
     const stamp = new Date().toISOString().replace(/[:]/g, "-").slice(0, 16);
     const payload = { format: "foundry-combat-stats", v: 1, world: game.world.id, worldTitle: game.world.title, made: new Date().toISOString(), rolls: rows };
-    const name = `${game.world.id}-${stamp}.json`;
+    const name = `${game.world.id}-${stamp}.json`.toLowerCase(); // Foundry lowercases uploads
     const dir = `${STATS_DIR}/${game.world.id}`;
     const FP = foundry.applications?.apps?.FilePicker?.implementation || globalThis.FilePicker;
     try {
